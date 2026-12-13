@@ -1,4 +1,4 @@
-# Interactive Diffusion-Based 3D Generation Studio — v1.0-rc, feature complete (Assignment 6)
+# Interactive Diffusion-Based 3D Generation Studio — v1.0, final release (Assignment 7)
 
 **CS 549 · Minh Quan Dao (qd66) · Graphics pillars: Procedural Generation + Rendering**
 
@@ -8,10 +8,11 @@ novel-view rendering (CUDA rasterizer + my own WebGL2 Gaussian-splatting viewer)
 
 | | |
 |---|---|
-| Demo video (2:57) | `video/demo.mp4` (screen capture of the live studio: MVDream generation, queue/ETA/stop, guidance comparison, stress test; recorded by `scripts/record_demo2.py`) → **YouTube: https://www.youtube.com/watch?v=UGFzpFrmWcE** |
+| Final demo video v1.0 (3:12) | `video_v3/demo.mp4`: one uninterrupted Challenge round on the live studio (menu → round → verdict → leaderboard), then both pillars; recorded by `scripts/record_demo3.py` (voiceover `scripts/demo_script3.py`). → **YouTube: https://youtu.be/X_kv5RF4__c** |
+| Earlier demo video (2:57) | `video/demo.mp4` (screen capture of the live studio: MVDream generation, queue/ETA/stop, guidance comparison, stress test; recorded by `scripts/record_demo2.py`) → **YouTube: https://www.youtube.com/watch?v=UGFzpFrmWcE** |
 | Static web demo (GitHub Pages, read-only) | https://quandao10.github.io/diffusion-3d-studio/ (built from `docs/`) |
 | Live studio (generation) | local NVIDIA GPU: `GPU=0 python server.py` → http://127.0.0.1:8549 |
-| Reports | `report/Assignment_6_Feature_Complete.pdf` (feature freeze + playtest) · `report/Assignment_5_Beta.pdf` (Beta) · `report/Assignment_4_Alpha.pdf` (Alpha) · `report/Assignment_3_Final.pdf` (MVP) |
+| Reports | `report/Assignment_7_Final.pdf` (final release + post-mortem) · `report/Assignment_6_Feature_Complete.pdf` (feature freeze + playtest) · `report/Assignment_5_Beta.pdf` (Beta) · `report/Assignment_4_Alpha.pdf` (Alpha) · `report/Assignment_3_Final.pdf` (MVP) |
 
 > **Plan vs. reality.** Assignment 2 specified an SDS-guided **NeRF** (differentiable volume rendering). This MVP keeps
 > the same diffusion-guided loop — frozen 2D diffusion prior, random cameras, differentiable rendering, SDS gradients
@@ -68,6 +69,24 @@ GPU=0 python server.py --port 8549      # open http://127.0.0.1:8549  (ssh -L 85
 # 4) static read-only site for GitHub Pages
 python scripts/export_static.py         # -> docs/  (Settings → Pages → branch main, folder /docs)
 ```
+
+## Final release v1.0 (Assignment 7): polish, no new features
+
+The five action items from the A6 playtest, each re-checked on the live build (details and numbers: `report/Assignment_7_Final.pdf`).
+
+* **Photo shoot layout**: controls in a bar under the canvas (stacked on phones), HUD hidden while shooting, camera opens fitted to
+  the model (robust centre/radius from opaque splats; *reset view* uses the same fit), dashed square = exactly what the judge sees.
+* **Fair scoring**: the server keeps the better of the preview verdict and the photo verdict, so photos can only help; each photo is
+  judged as soon as it is taken; a loss explains what the judge saw and gives a tip.
+* **Round state**: leaving a shoot asks first; a reload restores the Challenge card, progress and an unscored result; while training,
+  the viewer shows the model forming from 4 sides with steps and time left.
+* **Frame-time hitches**: PLY download/parse/packing and the exhibition's LOD compose run in a module worker (`web/ply-worker.js`,
+  LRU cache, transferred buffers); the blur overlay behind the shoot panel is gone. Before/after: `evidence/a7_hitches_*.csv`
+  (`scripts/hitch_bench.py`).
+* **UI fixes**: prompt counter, forbidden-word warning under the prompt (spelled-out words such as “F O X” or “a L I G H T H O U S E”
+  are caught on client and server), badge/playtest-bar overlaps, leaderboard *Close*, survey confirmation, phone overflow,
+  technical fields hidden in Challenge mode. Checks: `scripts/a7_check.py <url>`, full round: `scripts/a7_round.py`.
+* `WEB_DIR=web_dev` lets a second server test client changes without touching the live `web/` folder.
 
 ## Feature-complete build v1.0-rc (Assignment 6)
 
@@ -150,11 +169,16 @@ bash scripts/serve_public.sh     # server (PUBLIC=1, 127.0.0.1 only) + Cloudflar
 bash scripts/stop_public.sh      # stop both
 ```
 
-* **Open access, GPU-bound jobs:** anyone can open the site. Jobs run in parallel, **one per GPU that has no process of
-  anyone on it** (compute or graphics; plus memory < 1 GB, utilisation < 10 %), so the number of concurrent jobs follows
-  the machine live (e.g. 4 free GPUs → up to 4 jobs). When no GPU is free, jobs wait in a FIFO queue. The header shows
-  `max jobs now · running · free GPUs · waiting`; before submitting, visitors see “N GPUs free – starts right away” or
-  “Join queue (#N)”. `MAX_PARALLEL=n` caps it, `GPUS=4,5,6,7` restricts the pool.
+* **Open access, GPU-bound jobs on all lab servers:** anyone can open the site. The server reads the GPUs of every lab
+  server in `HOSTS` (default `corfu,hermes,homer,achilleas,dionysos`; `nvidia-smi` over ssh every 5 s; the repo and the
+  conda env are on the shared filesystem) and sends each job to the **best GPU that can fit it**: at least
+  `GPU_NEED_MB` free (default 12000; one MVDream job peaks at ~11 GB), not already running one of our jobs, then least
+  busy, then the faster model (A100 before RTX A6000), then the most free memory. GPUs may be shared with other
+  people's processes; `GPU_MODE=exclusive` restores the old rule (only GPUs with no process of anyone on them). Jobs on
+  other servers run over ssh, and stopping a job also stops the remote process. When no GPU can fit a job, jobs wait in
+  a FIFO queue. The site shows every server with one square per GPU (can take a job / studio job / full) and which GPU
+  the next job goes to; before submitting, visitors see “N GPUs free – starts right away” or “Join queue (#N)”.
+  `MAX_PARALLEL=n` caps parallel jobs, `GPUS=corfu:0,3` restricts the pool.
 * **Per session:** one job queued *or* running at a time (random id in `sessionStorage`, sent as `X-Studio-Session`);
   when it finishes the session can generate again. No per-IP limits (a class on one campus network is not blocked).
   Prompts ≤ 120 characters plus a word blocklist (`configs/blocklist.txt`), ≤ 500 SDS steps, no mesh export

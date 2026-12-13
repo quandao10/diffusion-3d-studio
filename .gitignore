@@ -25,3 +25,11 @@ video_v2/audio/
 video_v2/voiceover.wav
 video_v2/demo.mp4
 weights/
+video_v3/frames/
+video_v3/frames.txt
+video_v3/audio/
+video_v3/voiceover.wav
+video_v3/demo_take1.mp4
+web_dev/
+video_v3/demo_take2_raw.mp4
+video_v3/share/

@@ -39,6 +39,7 @@ with sync_playwright() as p:
                    gpu_ms=round(statistics.median(gpu), 2) if gpu else "", sort_ms=round(statistics.median(sort), 1))
         print(row); rows.append(row)
     b.close()
-with open(os.path.join(ROOT, "evidence", "beta_render.csv"), "w", newline="") as f:
+OUT = os.environ.get("OUT", "beta_render.csv")   # A7: OUT=a7_render_browser.csv
+with open(os.path.join(ROOT, "evidence", OUT), "w", newline="") as f:
     w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
-print("wrote evidence/beta_render.csv")
+print(f"wrote evidence/{OUT}")

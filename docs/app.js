@@ -1,4 +1,4 @@
-import { SplatViewer, loadPly, replicate, compose } from "./splat.js";
+import { SplatViewer, loadPly, replicate, composeUrls } from "./splat.js";
 import { LineChart, BarChart } from "./charts.js";
 
 const $ = (s) => document.querySelector(s);
@@ -116,7 +116,21 @@ function setStudioLook(on) { $("#studioLook").checked = on; viewer.lit = on; }
 $("#studioLook").onchange = (e) => (viewer.lit = e.target.checked);
 $("#backdrop").onchange = (e) => setBackdrop(e.target.value);
 $("#lightAz").oninput = $("#lightEl").oninput = () => viewer.setLight(+$("#lightAz").value, +$("#lightEl").value);
-$("#reset").onclick = () => Object.assign(viewer.cam, { az: st.sel?.front_azimuth || 0, el: 15, r: st.exhibit ? exhibitRadius(st.exhibit.k) : 2.5 });
+// Frame the model: orbit its centre and back off until its bounding sphere fills ~90% of the square photo crop
+// (A7: the photo shoot opened too close and "reset view" returned to that close-up).
+function fitView(g = st.base, az = st.sel?.front_azimuth || 0) {
+  if (!g?.count || st.exhibit) return;
+  const step = Math.max(1, Math.floor(g.count / 20000)), pts = [];
+  for (let i = 0; i < g.count; i += step) if (g.col[4 * i + 3] > 76) pts.push(i);   // opacity > 0.3
+  if (pts.length < 10) return;
+  const axis = (a) => { const v = pts.map((i) => g.pos[3 * i + a]).sort((x, y) => x - y); return (v[Math.floor(v.length * 0.02)] + v[Math.floor(v.length * 0.98)]) / 2; };
+  const c = [axis(0), axis(1), axis(2)];
+  const d = pts.map((i) => Math.hypot(g.pos[3 * i] - c[0], g.pos[3 * i + 1] - c[1], g.pos[3 * i + 2] - c[2])).sort((x, y) => x - y);
+  const R = d[Math.floor(d.length * 0.97)];
+  viewer.target = c;
+  Object.assign(viewer.cam, { az, el: 15, r: Math.max(0.8, Math.min(6, (R / Math.sin((viewer.cam.fovy * Math.PI) / 360)) * 1.1)) });
+}
+$("#reset").onclick = () => (st.exhibit ? Object.assign(viewer.cam, { az: 0, el: st.exhibit.k > 4 ? 32 : 14, r: exhibitRadius(st.exhibit.k) }) : fitView());
 $("#resscale").onchange = (e) => viewer.setResolutionScale(+e.target.value);
 $("#rmode").onchange = (e) => (viewer.mode = +e.target.value);
 $("#shot").onclick = () => {
@@ -180,15 +194,19 @@ async function selectRun(name) {
   document.querySelectorAll(".run").forEach((b) => b.classList.toggle("sel", b.dataset.name === name));
   $("#viewname").textContent = `· “${r.prompt}”`;
   $("#hud").textContent = "loading model…";
+  let g;
   try {
-    st.base = await loadPly(`${P}/${r.ply}`);
+    g = await loadPly(`${P}/${r.ply}`);
   } catch (e) {
-    $("#hud").textContent = "could not load this model (it may have been removed)";
+    if (st.sel === r) $("#hud").textContent = "could not load this model (it may have been removed)";
     return;
   }
+  if (st.sel !== r) return;   // another model was picked while this one loaded
+  st.base = g;
   $("#dlply").href = `${P}/${r.ply}`; $("#dlply").hidden = false;
-  viewer.cam.az = r.front_azimuth || 0;  // MVDream objects face azimuth 90
+  showForming(null);
   setMult(st.mult);
+  fitView(st.base, r.front_azimuth || 0);  // MVDream objects face azimuth 90
   // training curves
   const txt = await fetch(`${P}/metrics.jsonl`).then((x) => x.text()).catch(() => "");
   st.metrics = txt.split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -200,9 +218,27 @@ async function selectRun(name) {
   $("#scrubwrap").hidden = false;
   const sc = $("#scrub");
   sc.max = frames.length - 1; sc.value = frames.length - 1;
-  sc.oninput = () => { $("#snap").src = `${P}/progress/${frames[sc.value]}.png`; $("#scrubv").textContent = frames[sc.value].replace("_", " "); };
+  sc.oninput = () => { setSnap(`${P}/progress/${frames[sc.value]}.png`); $("#scrubv").textContent = frames[sc.value].replace("_", " "); };
   sc.oninput();
   await loadBench(r);
+}
+
+// swap the snapshot strip only once the new image has loaded (A7: a broken-image icon showed right after Generate)
+function setSnap(url, onload) {
+  const im = new Image();
+  im.onload = () => { $("#snap").src = url; $("#snap").hidden = false; onload?.(url); };
+  im.src = url;
+}
+
+// While a job trains, the main viewer shows the model forming (front / side / back / side) instead of the previous model
+function showForming(state, { url, msg } = {}) {
+  const f = $("#forming");
+  if (!state) { f.hidden = true; return; }
+  f.hidden = false;
+  f.className = `forming ${state}`;
+  if (url) f.querySelectorAll(".fv").forEach((v) => (v.style.backgroundImage = `url("${url}")`));
+  if (!url && state === "waiting") f.querySelectorAll(".fv").forEach((v) => (v.style.backgroundImage = ""));
+  if (msg != null) $("#formingMsg").textContent = msg;
 }
 
 async function loadBench(r) {
@@ -260,9 +296,10 @@ function sessionId() {
   } catch { return (st._sid ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")); }
 }
 // A session may have one job queued or running; the button unlocks again when it finishes.
+const goLabel = () => (st.mode === "challenge" ? "Generate my 3D model" : "Generate 3D on GPU");
 function lockGenerate() {
-  if (st.polling) { $("#go").disabled = true; $("#go").textContent = "Your job is in progress…"; }
-  else { $("#go").disabled = false; if (/in progress/.test($("#go").textContent)) $("#go").textContent = "Generate 3D on GPU"; }
+  if (st.polling) { $("#go").disabled = true; $("#go").textContent = "Your model is being made…"; }
+  else { $("#go").disabled = false; if (/being made/.test($("#go").textContent)) $("#go").textContent = goLabel(); checkTaboo(); }
 }
 
 async function generate() {
@@ -274,6 +311,7 @@ async function generate() {
     if (tabooHits(body.prompt).length) return checkTaboo();
     body.target = st.target.id;
   }
+  if (st.round && !(await leaveRound("start a new model"))) return;
   try {
     const r = await postJSON("api/generate", body, { "X-Studio-Session": sessionId() });
     startJob(r.id);
@@ -320,7 +358,6 @@ function showError(e) {
 }
 
 function startJob(id) {
-  if (st.round) endRound([], { silent: true });
   PT.log("job_submit", { id, mode: st.mode, target: st.target?.id, prompt: $("#prompt").value.slice(0, 120) });
   sfx.play("start");
   st.jobId = id; st.metrics = []; st.lastSnapStep = -1; drawMetrics();
@@ -330,6 +367,8 @@ function startJob(id) {
   $("#jobstatus").textContent = "submitted"; $("#jobstatus").className = "badge starting";
   $("#log").textContent = "";
   $("#joberr").hidden = true;
+  $("#snap").hidden = true; $("#scrubwrap").hidden = true;   // no broken-image icon until the first snapshot exists
+  showForming("waiting", { msg: "Your job is starting…" });
   try { sessionStorage.setItem("studio.job", id); } catch { /* storage unavailable */ }
   poll();
 }
@@ -377,7 +416,7 @@ async function updateGen(j) {
   const p = j.progress;
   $("#jobbox").hidden = false;
   $("#jobname").textContent = j.prompt ? `“${j.prompt}”` : j.name;
-  let status = j.status === "queued" ? "queued" : p?.status || (j.status === "running" ? "starting" : j.status);
+  let status = j.status === "queued" ? (j.waiting_for_gpu ? "queued" : "starting") : p?.status || (j.status === "running" ? "starting" : j.status);
   if (j.status === "failed") status = "failed";
   const b = $("#jobstatus");
   b.textContent = status.replace(/_/g, " "); b.className = "badge " + status;
@@ -386,11 +425,13 @@ async function updateGen(j) {
   if (j.status === "cancelled") {
     $("#joberr").hidden = false; $("#joberr").className = "info";
     $("#joberr").textContent = "Stopped - the GPU was released. You can start a new job.";
+    showForming("stopped", { msg: `Stopped${p ? ` at step ${p.step} of ${p.iters}` : ""}. Write a prompt and start again, or pick a model from the gallery.` });
     return;
   }
   if (j.status === "queued") {
     $("#jobbar").style.width = "0%";
-    $("#k-step").textContent = `#${j.position} in queue`;
+    $("#k-step").textContent = j.waiting_for_gpu ? `#${j.position} in queue` : "starting…";
+    showForming("waiting", { msg: j.waiting_for_gpu ? `Waiting for a free GPU: you are #${j.position} in line.` : "Starting on a free GPU…" });
     $("#k-elapsed").textContent = `waiting ${j.wait_s.toFixed(0)} s`;
     $("#joberr").hidden = false;
     $("#joberr").className = "info";
@@ -401,9 +442,12 @@ async function updateGen(j) {
   }
   $("#joberr").className = "err";
   if (j.status === "running") $("#joberr").hidden = true;
-  $("#jobname").textContent = (j.prompt ? `“${j.prompt}”` : j.name) + (j.gpu != null ? ` · GPU ${j.gpu}` : "");
-  if (j.status === "failed") { $("#joberr").hidden = false; $("#joberr").textContent = j.error || "The job failed - see the log below."; }
-  if (!p) return;
+  $("#jobname").textContent = (j.prompt ? `“${j.prompt}”` : j.name) + (j.gpu != null ? ` · ${String(j.gpu).replace(":", " GPU ")}` : "");
+  if (j.status === "failed") {
+    $("#joberr").hidden = false; $("#joberr").textContent = j.error || "The job failed - see the log below.";
+    showForming("stopped", { msg: "Something went wrong on the GPU server. Please try again." });
+  }
+  if (!p) { if (j.status === "running") showForming("waiting", { msg: "Loading the diffusion model on the GPU…" }); return; }
   $("#jobbar").style.width = `${(100 * p.step) / p.iters}%`;
   $("#k-step").textContent = `${p.step} / ${p.iters}`;
   $("#k-elapsed").textContent = `${j.elapsed_s.toFixed(0)} s`;
@@ -415,9 +459,13 @@ async function updateGen(j) {
   $("#k-gxyz").textContent = p.grad_norm ? p.grad_norm.xyz.toExponential(2) : "–";
   const more = await fetchJSON(`api/jobs/${j.id}/metrics?since=${st.metrics.length}`).catch(() => []);
   if (more.length) { st.metrics.push(...more); drawMetrics(); }
+  const left = j.eta_finish_s != null ? ` · about ${mins(j.eta_finish_s)} left` : "";
+  if (j.status === "running") $("#viewname").textContent = `· forming “${j.prompt}”`;
+  if (j.status === "running") showForming("training", { msg: p.status === "training" ? `Your model is forming · step ${p.step} of ${p.iters}${left}` : `Almost done: ${String(p.status).replace(/_/g, " ")}…` });
   if (p.step !== st.lastSnapStep && (p.step % 25 === 0 || p.status !== "training")) {
     st.lastSnapStep = p.step;
-    $("#snap").src = `${j.rel}/progress/latest.png?v=${p.step}-${p.status}`;
+    const url = `${j.rel}/progress/latest.png?v=${p.step}-${p.status}`;
+    setSnap(url, (u) => { if (st.jobId === j.id && j.status === "running") showForming("training", { url: u }); });
     $("#scrubv").textContent = `live · step ${p.step}`;
   }
 }
@@ -436,15 +484,16 @@ function showQueueHint(q = st.lastQ) {
   st.lastQ = q;
   const h = $("#queuehint"), go = $("#go");
   if (st.polling) { h.hidden = true; return; }  // the visitor's own job box shows their position instead
-  const free = q.capacity - q.running;  // job slots open right now = process-free GPUs
+  const free = q.capacity - q.running;  // job slots open right now = GPUs with room for a job
   const method = $("#guidance").value, iters = Math.max(50, Math.round((+$("#iters").value || 500) / 50) * 50);
   const run = runSeconds(method, iters), wait = q.new_job_start_s;
-  const eta = wait == null ? "" : ` ETA: finishes ≈ ${clock(wait + run)} (in ~${mins(wait + run)}; ${method.toUpperCase()}, ${iters} steps).`;
+  const eta = wait == null ? "" : st.mode === "challenge" ? ` Your model would be ready at about ${clock(wait + run)} (in ~${mins(wait + run)}).`
+    : ` ETA: finishes ≈ ${clock(wait + run)} (in ~${mins(wait + run)}; ${method.toUpperCase()}, ${iters} steps).`;
   h.hidden = false;
   if (free > 0 && q.queued === 0) {
     h.className = "qhint free";
     h.textContent = `● ${free} GPU${free > 1 ? "s" : ""} free - your job starts right away.${eta}`;
-    go.textContent = "Generate 3D on GPU";
+    if (!go.disabled) go.textContent = goLabel();
   } else {
     const pos = q.queued + 1;
     const rounds = Math.ceil(pos / Math.max(1, q.capacity));
@@ -452,7 +501,7 @@ function showQueueHint(q = st.lastQ) {
     h.textContent = q.capacity
       ? `● All ${q.capacity} available GPU${q.capacity > 1 ? "s are" : " is"} busy, ${q.queued} waiting - yours would be #${pos} in line, starting in ~${mins(wait ?? rounds * 70)}.${eta}`
       : `● No GPU is free on the server right now - yours would be #${pos} in line and starts as soon as a GPU frees up.`;
-    go.textContent = `Join queue (#${pos})`;
+    if (!go.disabled) go.textContent = `Join queue (#${pos})`;
   }
 }
 
@@ -462,20 +511,43 @@ async function pollQueue() {
       const q = await fetchJSON("api/queue");
       $("#queue").textContent = `max jobs now: ${q.capacity} · running ${q.running} · free GPUs ${q.gpus_idle} · waiting ${q.queued}`;
       showQueueHint(q);
-      if (!$("#menu").hidden) showMenu();
+      if (!$("#menu").hidden) menuStatus();
     } catch { /* ignore */ }
     await sleep(3000);
     if (++st.galleryTick % 10 === 0 && !st.polling) loadRuns().catch(() => {});  // pick up new community models (~30 s)
   }
 }
 
+// Every lab server and its GPUs: green = can take a job now, blue = running a studio job, grey = not enough free memory.
+function renderServers(s) {
+  const el = $("#servers");
+  if (!el || !s.servers) return;
+  const gb = (mb) => Math.round(mb / 1024);
+  const where = (k) => k.replace(":", " GPU ");
+  const head = `Lab GPU servers · a job needs ${gb(s.need_mb)} GB free` + (s.best ? ` · next job → <b>${where(s.best)}</b>` : " · all full, jobs wait");
+  const rows = s.servers.map((h) => {
+    if (!h.online) return `<div class="srv"><span class="srvname">${h.host}</span><span class="srvinfo">offline</span></div>`;
+    const cells = h.gpus.map((g) => {
+      const kind = g.ours ? "ours" : g.usable ? "ok" : "full";
+      const what = g.ours ? "running a studio job" : g.usable ? "can take a job" : "not enough free memory";
+      return `<span class="cell ${kind}" title="${h.host} GPU ${g.index}: ${gb(g.free_mb)} of ${gb(g.total_mb)} GB free, ${g.util}% busy, ${what}"></span>`;
+    }).join("");
+    const free = h.gpus.filter((g) => g.usable).length;
+    return `<div class="srv"><span class="srvname">${h.host}</span>${cells}<span class="srvinfo">${free}/${h.gpus.length} free · ${h.name}</span></div>`;
+  }).join("");
+  const legend = `<div class="srvlegend"><span class="cell ok"></span>can take a job <span class="cell ours"></span>studio job <span class="cell full"></span>full</div>`;
+  el.innerHTML = `<div class="srvhead">${head}</div>${rows}${legend}`;
+  el.hidden = false;
+}
+
 async function pollSystem() {
   for (;;) {
     try {
       const s = await fetchJSON("api/system");
-      $("#gpu").textContent = `${s.host} · ${s.gpus_total}× ${s.name.replace("NVIDIA ", "")}`;
+      $("#gpu").textContent = `${s.host} · ${s.gpus_total} GPUs · ${s.gpus_idle} free`;
+      renderServers(s);
     } catch { /* ignore */ }
-    await sleep(2000);
+    await sleep(5000);
   }
 }
 
@@ -517,11 +589,24 @@ function showScore() {
   $("#ch-round").textContent = `round ${s.rounds + 1} · ${s.wins} win${s.wins === 1 ? "" : "s"}`;
 }
 
-function showMenu() {
-  if (st.round) endRound([], { silent: true });   // leaving mid-round keeps the auto-camera verdict
+// Leaving an open round (menu, Esc, new job) asks first and scores it with everything taken so far (A7, playtest item 3)
+async function leaveRound(why = "leave") {
+  const r = st.round;
+  if (!r) return true;
+  const n = r.photos.length;
+  if (!confirm(`Finish this Challenge round before you ${why}?\n\nThe judge will score ${n ? `your ${n} photo${n > 1 ? "s" : ""} (or the automatic preview, if that was better)` : "the automatic preview"}.\n\nCancel = stay in the photo shoot.`)) return false;
+  try { await endRound(r.photos); } catch (e) { alert(`Could not score the round: ${e.message}`); return false; }
+  return true;
+}
+
+async function showMenu() {
+  if (st.round) { await leaveRound("go to the menu"); return; }   // the verdict opens first; its "Main menu" button leads on
   PT.log("screen", { name: "menu" });
   $("#result").hidden = true;
   $("#menu").hidden = false;
+  menuStatus();
+}
+function menuStatus() {
   const q = st.lastQ;
   const free = q ? q.capacity - q.running : 0;
   $("#menuStatus").textContent = !st.live ? "" : !q ? "● connecting to the GPU server…"
@@ -537,7 +622,10 @@ function enterMode(m) {
   if (m === "gallery") { m = "create"; setTimeout(() => { $("#runs").scrollIntoView({ behavior: "smooth", block: "center" }); studio.flash("#runs"); }, 50); }
   if (m === "how") { setTimeout(() => $(".algo").scrollIntoView({ behavior: "smooth" }), 50); return; }
   if (m === "exhibit") { showExhibit(); setTimeout(() => $(".viewer").scrollIntoView({ behavior: "smooth", block: "start" }), 50); return; }
-  st.mode = m;
+  st.mode = m; st.played = true;
+  document.body.classList.toggle("ch-mode", m === "challenge");
+  if (!st.polling) $("#go").textContent = goLabel();
+  showQueueHint();
   $("#modechip").textContent = m === "challenge" ? "🎯 Challenge" : "▶ Create";
   $("#challengeBox").hidden = m !== "challenge";
   $("#genTitle").textContent = m === "challenge" ? "Challenge: describe it, don't name it" : "Generate (text → 3D)";
@@ -546,6 +634,20 @@ function enterMode(m) {
   checkTaboo();
   showScore();
   if (m !== "gallery") $("#prompt").focus();
+}
+
+function restoreChallenge(j) {
+  const t = (st.cfg.challenge || []).find((x) => x.id === j.target);
+  if (!t) return;
+  st.mode = "challenge"; st.played = true;
+  document.body.classList.add("ch-mode");
+  $("#modechip").textContent = "🎯 Challenge";
+  $("#challengeBox").hidden = false;
+  $("#genTitle").textContent = "Challenge: describe it, don't name it";
+  setTarget(t);
+  if (j.prompt) $("#prompt").value = j.prompt;
+  countPrompt();
+  showScore();
 }
 
 function newTarget() {
@@ -571,22 +673,36 @@ function setTarget(t) {
 $("#ch-new").onclick = newTarget;
 $("#ch-tierSel").onchange = newTarget;
 
-const tabooHits = (text) => (st.mode === "challenge" && st.target
-  ? st.target.taboo.filter((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(s|es)?\\b`, "i").test(text)) : []);
+// same normalisation as the server: no accents or invisible characters, spaced-out words joined ("F O X" -> "fox")
+const SPELLED = /\b[a-z](?:[\s.\-_*/|+]+[a-z]\b)+/g;   // runs of single letters: "F O X", "f.o.x", "a L I G H T"
+const foldPrompt = (s) => s.normalize("NFKD").replace(/[\u0300-\u036f\u00ad\u200b-\u200f\u2060\ufeff]/g, "").toLowerCase();
+const normPrompt = (s) => foldPrompt(s).replace(SPELLED, (m) => m.replace(/[^a-z]/g, ""));
+// same rule as the server: whole words, or anywhere inside a spelled-out run ("a L I G H T H O U S E" -> "alighthouse")
+const tabooHits = (text) => {
+  if (st.mode !== "challenge" || !st.target) return [];
+  const low = normPrompt(text), runs = (foldPrompt(text).match(SPELLED) || []).map((m) => m.replace(/[^a-z]/g, ""));
+  return st.target.taboo.filter((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(s|es)?\\b`, "i").test(low)
+    || runs.some((r) => r.includes(w.toLowerCase().replace(/[^a-z]/g, ""))));
+};
 function checkTaboo() {
   const hits = tabooHits($("#prompt").value);
   $("#tabooWarn").hidden = !hits.length;
-  $("#tabooWarn").textContent = hits.length ? `Challenge rule: you can't say ${hits.map((h) => `“${h}”`).join(", ")}.` : "";
-  if (!st.polling) $("#go").disabled = !!hits.length || !st.live;
+  $("#tabooWarn").textContent = hits.length ? `Challenge rule: you can't say ${hits.map((h) => `“${h}”`).join(", ")} (not even spelled out). Describe it another way.` : "";
+  if (!st.polling) { $("#go").disabled = !!hits.length || !st.live; $("#go").textContent = hits.length ? "Remove the forbidden word to continue" : /forbidden/.test($("#go").textContent) ? goLabel() : $("#go").textContent; }
   return hits;
 }
-$("#prompt").addEventListener("input", checkTaboo);
+function countPrompt() {
+  const n = $("#prompt").value.length, max = st.cfg.prompt_max || 120;
+  $("#promptCount").textContent = n >= max ? `${n}/${max} · limit reached` : `${n}/${max}`;
+  $("#promptCount").className = "count" + (n >= max ? " full" : n >= max - 15 ? " near" : "");
+}
+$("#prompt").addEventListener("input", () => { checkTaboo(); countPrompt(); });
 
 function judgeHTML(jd, targetLabel, what = "8 auto-camera views") {
   if (!jd?.top) return `<p class="dim small">The CLIP judge was not available for this run.</p>`;
   const rows = jd.top.map((t) => `<div class="jrow ${t.label === targetLabel ? "hit" : ""}"><span>${esc(t.label.replace(/^an? /, ""))}</span><span class="jb"><i style="width:${Math.max(2, t.p * 100)}%"></i></span><span class="mono">${Math.round(t.p * 100)}%</span></div>`).join("");
   return `<h4>The judge's guesses (CLIP, ${what})</h4>${rows}` +
-    (jd.prompt_clip != null ? `<p class="dim small">Prompt match (CLIP): <b>${jd.prompt_clip}</b> <span class="dim">(good results score about 25–30)</span></p>` : "");
+    (jd.prompt_clip != null ? `<p class="dim small tech">Prompt match (CLIP): <b>${jd.prompt_clip}</b> <span class="dim">(good results score about 25–30)</span></p>` : "");
 }
 
 function resultButtons(phase, ch, done) {   // phase: "preview" (photo shoot pending) or "final"
@@ -625,12 +741,14 @@ function showResult(j) {
     if (ch) {
       // ACTIVE state continues: the auto-camera verdict is only a preview; the photo shoot decides the round
       st.round = { j, run, auto: jd, tgt, photos: [] };
+      try { sessionStorage.setItem("studio.round", j.id); } catch { /* storage unavailable */ }
       if (tgt && st.target?.id !== tgt.id) setTarget(tgt);   // the challenge box shows the target being judged
       resultButtons("preview", true, true);
       banner.className = "banner ready";
       banner.textContent = `Model ready. Preview: the judge sees ${jd?.top?.[0]?.label ?? "…"}`;
       sub.innerHTML = `Target: <b>${esc(tgt?.label)}</b> · your prompt: “${esc(j.prompt)}”. ` +
-        `This guess comes from 8 automatic camera views. <b>The final verdict comes from your own photos</b>: light and frame the model to make the judge see ${esc(tgt?.label)}.`;
+        `This guess comes from 8 automatic camera views. Now take your own photos: light and frame the model to make the judge see ${esc(tgt?.label)}. ` +
+        `<b>Photos can only help</b>: the round keeps whichever is better, this preview or your photos.`;
       $("#r-judge").innerHTML = judgeHTML(jd, tgt?.label);
     } else {
       resultButtons("final", false, true);
@@ -648,12 +766,16 @@ function startShoot() {
   const r = st.round;
   if (!r) return;
   $("#result").hidden = true;
-  if (st.sel?.name !== r.run.name) selectRun(r.run.name);
+  if (st.sel?.name !== r.run.name) selectRun(r.run.name);   // fits the view when loaded
+  else fitView();
   viewer.autoRotate = 0; $("#rotate").checked = false;
   setStudioLook(true);
   $("#shootTarget").textContent = `· make the judge see ${r.tgt?.label}`;
-  $("#shootMsg").textContent = "";
+  const ap = r.auto?.target_p;
+  $("#shootMsg").textContent = ap != null ? `Preview from the automatic views: ${r.tgt?.label} ${Math.round(100 * ap)}%${r.auto.win ? " (a win already)" : ""}. Your photos can only raise this.` : "";
   $("#shoot").hidden = false;
+  $("#cropFrame").hidden = false;
+  document.body.classList.add("shooting");
   $("#snapBtn").classList.add("pulse"); setTimeout(() => $("#snapBtn").classList.remove("pulse"), 4500);
   PT.log("screen", { name: "photo_shoot", target: r.tgt?.id });
   drawThumbs();
@@ -669,16 +791,34 @@ function capturePhoto(size = 448) {
   return o.toDataURL("image/jpeg", 0.9);
 }
 
+// Each photo is judged on its own as soon as it is taken (CPU CLIP, ~1 s), so the player sees what the judge sees
+function photoVerdict(ph, label) {
+  const v = ph.v;
+  if (!v) return `<span class="pv dim">judging…</span>`;
+  if (v.error) return `<span class="pv dim">no verdict</span>`;
+  const top = v.top?.[0]?.label?.replace(/^an? /, "") ?? "?";
+  return v.win ? `<span class="pv good">✓ ${esc(top)} ${Math.round(100 * v.target_p)}%</span>`
+    : `<span class="pv bad">sees ${esc(top)} · ${esc(label.replace(/^an? /, ""))} ${Math.round(100 * (v.target_p || 0))}%</span>`;
+}
+function judgeOne(ph) {
+  const r = st.round;
+  r.judging = (r.judging || Promise.resolve()).then(async () => {
+    try { ph.v = await postJSON("api/judge_photos", { target: r.tgt?.id, prompt: r.j.prompt, images: [ph.url] }); }
+    catch (e) { ph.v = { error: e.message }; }
+    if (st.round === r) drawThumbs();
+  });
+}
 function drawThumbs() {
   const r = st.round, el = $("#thumbs");
   el.innerHTML = "";
   for (let i = 0; i < 3; i++) {
     if (r?.photos[i]) {
-      const im = document.createElement("img");
-      im.src = r.photos[i]; im.title = "click to delete this photo";
-      im.onclick = () => { r.photos.splice(i, 1); drawThumbs(); };
-      el.appendChild(im);
-    } else el.insertAdjacentHTML("beforeend", `<div class="slot"></div>`);
+      const ph = r.photos[i], d = document.createElement("div");
+      d.className = "thumb";
+      d.innerHTML = `<img src="${ph.url}" alt="photo ${i + 1}" title="click to delete this photo">${photoVerdict(ph, r.tgt?.label || "")}`;
+      d.querySelector("img").onclick = () => { r.photos.splice(i, 1); drawThumbs(); };
+      el.appendChild(d);
+    } else el.insertAdjacentHTML("beforeend", `<div class="thumb"><div class="slot"></div><span class="pv dim">photo ${i + 1}</span></div>`);
   }
   $("#snapBtn").disabled = !r || r.photos.length >= 3;
   $("#submitShots").disabled = !r || !r.photos.length;
@@ -688,7 +828,9 @@ function drawThumbs() {
 $("#snapBtn").onclick = () => {
   const r = st.round;
   if (!r || r.photos.length >= 3) return;
-  r.photos.push(capturePhoto());
+  const ph = { url: capturePhoto() };
+  r.photos.push(ph);
+  if (st.live) judgeOne(ph);
   sfx.play("shutter");
   PT.log("photo", { n: r.photos.length, az: Math.round(viewer.cam.az), el: Math.round(viewer.cam.el), r: +viewer.cam.r.toFixed(2), light: [+$("#lightAz").value, +$("#lightEl").value], backdrop: $("#backdrop").value, lit: viewer.lit });
   $("#gl").animate([{ filter: "brightness(2.2)" }, { filter: "none" }], { duration: 220 });
@@ -711,11 +853,11 @@ $("#skipShots").onclick = () => endRound([]).catch((e) => ($("#shootMsg").textCo
 async function endRound(images, { silent = false } = {}) {
   const r = st.round;
   if (!r) return;
-  const req = postJSON("api/rounds", { job_id: r.j.id, nick: nick(), images }, { "X-Studio-Session": sessionId() });
-  if (silent) { st.round = null; $("#shoot").hidden = true; req.then((rec) => applyRound(rec)).catch(() => {}); return; }
+  const req = postJSON("api/rounds", { job_id: r.j.id, nick: nick(), images: images.map((ph) => ph.url || ph) }, { "X-Studio-Session": sessionId() });
+  const close = () => { st.round = null; $("#shoot").hidden = true; $("#cropFrame").hidden = true; document.body.classList.remove("shooting"); try { sessionStorage.removeItem("studio.round"); } catch {} };
+  if (silent) { close(); req.then((rec) => applyRound(rec)).catch(() => {}); return; }
   const rec = await req;
-  st.round = null;
-  $("#shoot").hidden = true;
+  close();
   applyRound(rec);
   const jd = rec.judge, win = !!rec.win, source = rec.source, pts = rec.points;
   sfx.play(win ? "win" : "loss");
@@ -724,21 +866,32 @@ async function endRound(images, { silent = false } = {}) {
   const tierNote = r.tgt?.tier && r.tgt.tier !== "easy" ? ` (${r.tgt.tier} ×${st.cfg.tiers?.[r.tgt.tier]?.mult})` : "";
   banner.textContent = rec.already ? "This round was already scored." :
     win ? `🏆 You win! +${pts} pts${tierNote}. The judge saw ${r.tgt?.label}.` : `✗ Not quite. The judge saw ${jd?.top?.[0]?.label ?? "something else"}.`;
-  const autoP = r.auto?.target_p, p = jd?.target_p;
+  const autoP = (rec.auto_judge || r.auto)?.target_p, photoP = rec.photos_judge?.target_p, p = jd?.target_p;
+  const pct = (x) => `${Math.round(100 * (x || 0))}%`;
   let cmp = "";
-  if (source === "photos" && autoP != null && p != null) {
-    const d = Math.round(100 * (p - autoP));
-    cmp = ` Auto camera ${Math.round(100 * autoP)}% → your photos ${Math.round(100 * p)}% <span class="delta ${d >= 0 ? "up" : "down"}">(${d >= 0 ? "+" : ""}${d} points of confidence)</span>.`;
+  if (rec.photos_judge && autoP != null && photoP != null) {
+    const d = Math.round(100 * (photoP - autoP));
+    cmp = ` Preview ${pct(autoP)} · your photos ${pct(photoP)} <span class="delta ${d >= 0 ? "up" : "down"}">(${d >= 0 ? "+" : ""}${d})</span>` +
+      (source === "preview" ? " → the round kept the <b>preview</b>, because it was better." : " → the round used <b>your photos</b>.");
+  }
+  // explain a loss: what the judge saw, and one tip
+  let why = "";
+  if (!win && !rec.already) {
+    const top = jd?.top?.[0], rank = jd?.target_rank, a = rec.auto_judge || r.auto;
+    const tip = rank && rank <= 3 ? "It was close: try another angle that shows the most typical part, with studio lighting on and the model filling the frame."
+      : a?.target_rank > 5 ? `The model itself does not read as ${r.tgt?.label} from any side. Next time describe its shape, colours and parts more concretely.`
+      : "Try the front view, a plain backdrop and a light from above, so the shape is easy to read.";
+    why = `<div class="why"><b>Why:</b> the judge saw <b>${esc(top?.label ?? "something else")}</b> (${pct(top?.p)}); ${esc(r.tgt?.label)} came #${rank ?? "?"} with ${pct(p)}. <b>Tip:</b> ${esc(tip)}</div>`;
   }
   $("#r-sub").innerHTML = `Target: <b>${esc(r.tgt?.label)}</b> · your prompt: “${esc(r.j.prompt)}” · ` +
-    (win ? `rank 1 with ${Math.round(100 * (p || 0))}%.` : `your target ranked #${jd?.target_rank ?? "?"} of ${(st.cfg.challenge || []).length}.`) + cmp +
-    (rec.total ? ` <b>Total: ${rec.total.points} pts.</b>` : "");
-  if (source === "photos") {
-    $("#r-img").hidden = true;
-    $("#r-photos").hidden = false;
-    $("#r-photos").innerHTML = r.photos.map((u) => `<img src="${u}" alt="your photo">`).join("");
+    (win ? `rank 1 with ${pct(p)}.` : `your target ranked #${jd?.target_rank ?? "?"} of ${(st.cfg.challenge || []).length}.`) + cmp +
+    (rec.total ? ` <b>Total: ${rec.total.points} pts.</b>` : "") + why;
+  if (rec.photos_judge && r.photos.length) {
+    $("#r-img").hidden = source !== "preview";
+    $("#r-photos").hidden = source === "preview";
+    $("#r-photos").innerHTML = r.photos.map((ph) => `<img src="${ph.url}" alt="your photo">`).join("");
   }
-  $("#r-judge").innerHTML = judgeHTML(jd, r.tgt?.label, source === "photos" ? `your ${r.photos.length} photo${r.photos.length > 1 ? "s" : ""}` : "8 auto-camera views");
+  $("#r-judge").innerHTML = judgeHTML(jd, r.tgt?.label, source === "photos" ? `your ${r.photos.length} photo${r.photos.length > 1 ? "s" : ""}` : "8 automatic views");
   resultButtons("final", true, true);
   $("#result").hidden = false;
 }
@@ -765,7 +918,7 @@ async function showBoard() {
     $("#boardRows").innerHTML = `<tr><td colspan="6" class="dim">The leaderboard needs the live server (this is the static build).</td></tr>`;
   }
 }
-$("#boardClose").onclick = () => { $("#board").hidden = true; showMenu(); };
+$("#boardClose").onclick = () => { $("#board").hidden = true; if (!st.played) showMenu(); };   // back to the game, not the menu
 $("#boardPlay").onclick = () => { $("#board").hidden = true; enterMode("challenge"); };
 
 // ------------------------------------------------------------------ onboarding (first visit, and the ? Help button)
@@ -787,15 +940,15 @@ $("#muteBtn").onclick = () => { $("#muteBtn").textContent = sfx.toggle() ? "🔇
 
 // ------------------------------------------------------------------ playtest: post-play interview
 if (PT.on) {
-  $("#ptBar").hidden = false; $("#ptId").textContent = PT.id;
+  $("#ptBar").hidden = false; $("#ptId").textContent = PT.id; document.body.classList.add("pt");
   $("#ptEnd").onclick = () => { $("#survey").hidden = false; PT.log("screen", { name: "survey" }); };
   $("#svSend").onclick = async () => {
     const answers = { confusing: $("#sv1").value, intuitive_1_10: +$("#sv2").value || null, glitches: $("#sv3").value, fun_1_10: +$("#sv4").value || null, change: $("#sv5").value };
     try {
       await postJSON("api/survey", { subject: PT.id, session: PT.session, answers });
       PT.log("survey_sent"); PT.flush();
-      $("#svMsg").textContent = "Thank you! Your answers were saved.";
-      setTimeout(() => ($("#survey").hidden = true), 1200);
+      $("#svMsg").innerHTML = `<span class="saved">✓ Thank you! Your answers were saved.</span>`;
+      $("#svSend").textContent = "Close"; $("#svSend").onclick = () => ($("#survey").hidden = true);
     } catch (e) { $("#svMsg").textContent = `Could not save: ${e.message}`; }
   };
 }
@@ -806,12 +959,6 @@ function addTrophy(run) {
   const t = loadTrophies().filter((n) => n !== run.name);
   t.unshift(run.name);
   LS.set("studio.trophies", JSON.stringify(t.slice(0, 16)));
-}
-const plyCache = new Map();
-async function plyOf(r) {
-  const url = `${runPath(r)}/${r.ply}`;
-  if (!plyCache.has(url)) plyCache.set(url, loadPly(url));
-  return plyCache.get(url);
 }
 // fit the row of models in the horizontal field of view (vertical fov 49.1°, 4:3 canvas)
 const exhibitRadius = (k, hw) => (hw ?? (((k <= 4 ? k : Math.ceil(k / 2)) - 1) / 2) * 1.45 + 0.8) / Math.tan((Math.atan(Math.tan((49.1 * Math.PI) / 360) * 4 / 3))) + 0.9;
@@ -828,10 +975,12 @@ async function showExhibit() {
   st.runs.forEach((r) => add(r, "community"));
   if (!pick.length) return;
   $("#hud").textContent = `loading ${pick.length} models…`;
-  const gs = await Promise.all(pick.map((p) => plyOf(p.r).catch(() => null)));
-  const items = pick.map((p, i) => ({ ...p, g: gs[i], yaw: -(p.r.front_azimuth || 0) })).filter((x) => x.g);
-  const scene = compose(items, budget);
-  st.exhibit = { k: items.length, kept: scene.count, of: items.reduce((a, x) => a + x.g.count, 0) };
+  showForming(null);
+  let scene;
+  try { scene = await composeUrls(pick.map((p) => ({ url: `${runPath(p.r)}/${p.r.ply}`, yaw: -(p.r.front_azimuth || 0) })), budget); }
+  catch (e) { $("#hud").textContent = `could not open the exhibition: ${e.message}`; return; }
+  const items = scene.loaded.map((i) => pick[i]);
+  st.exhibit = { k: items.length, kept: scene.count, of: scene.objects.reduce((a, o) => a + o.of, 0) };
   st.base = scene; st.sel = null; st.mult = 1;
   document.querySelectorAll("#mults button").forEach((b) => b.classList.toggle("on", +b.dataset.k === 1));
   viewer.setGaussians(scene);
@@ -847,7 +996,7 @@ async function showExhibit() {
 }
 function leaveExhibit() {
   if (!st.exhibit) return;
-  st.exhibit = null; viewer.target = [0, 0, 0]; viewer.cam.r = 2.5;
+  st.exhibit = null; viewer.target = [0, 0, 0]; viewer.cam.r = 2.5;   // selectRun fits the next model
   $("#exhibitCtl").hidden = true;
 }
 $("#exhibitN").onchange = $("#exhibitBudget").onchange = () => st.exhibit && showExhibit();
@@ -874,6 +1023,7 @@ document.addEventListener("keydown", (e) => {
 window.studio = {
   viewer, st, generate, bench, sweep, setMult, selectRun, loadRuns, showMenu, enterMode, newTarget, showResult,
   startShoot, capturePhoto, endRound, showExhibit, setBackdrop, setStudioLook, showBoard, showOnboard, sfx, PT,
+  setTarget, fitView, leaveRound, showForming,
   caption(text, sub = "") { const c = $("#caption"); c.hidden = !text; c.innerHTML = text + (sub ? `<small>${sub}</small>` : ""); },
   flash(sel) { const e = $(sel); e.classList.add("flash"); setTimeout(() => e.classList.remove("flash"), 2500); },
 };
@@ -886,6 +1036,7 @@ window.studio = {
     $("#mode").textContent = st.cfg.public ? "live GPU server · public" : "live GPU server"; $("#mode").className = "pill live";
     $("#queue").hidden = false;
     $("#prompt").maxLength = st.cfg.prompt_max;
+    countPrompt();
     if (st.cfg.default_guidance) $("#guidance").value = st.cfg.default_guidance;
     const cfgHint = () => ($("#cfg").placeholder = `auto (${st.cfg.cfg_default?.[$("#guidance").value] ?? ""})`);
     $("#guidance").onchange = () => { cfgHint(); showQueueHint(); };
@@ -895,7 +1046,7 @@ window.studio = {
       $("#iters").max = st.cfg.iters[1]; $("#iters").min = st.cfg.iters[0];
       $("#bench").disabled = true; $("#bench").title = "run by the owner; measured results are shown below";
       $("#publicnote").hidden = false;
-      const slots = st.cfg.max_parallel ? `up to ${st.cfg.max_parallel} job${st.cfg.max_parallel > 1 ? "s" : ""} at a time` : "one job on every GPU that nobody else is using (the count above updates live)";
+      const slots = st.cfg.max_parallel ? `up to ${st.cfg.max_parallel} job${st.cfg.max_parallel > 1 ? "s" : ""} at a time` : "one job on every GPU, on any of the lab servers, that has enough free memory (the list above updates live)";
       const quota = st.cfg.per_visitor ? ` Each visitor can generate ${st.cfg.per_visitor} model per ${st.cfg.window_h} h.` : "";
       $("#publicnote").textContent = `Public demo: the server runs ${slots} (about ${mins(runSeconds(st.cfg.default_guidance || "sds", 500))} per model on an A100); other prompts wait in a queue and start automatically.${quota} Each session can have one job in progress at a time, max ${st.cfg.iters[1]} SDS steps, no mesh export. Every finished model is added to the public gallery below.`;
     }
@@ -918,10 +1069,20 @@ window.studio = {
   const featured = st.runs.find((r) => !r.community && !r.mine && r.guidance === "mvdream") || st.runs[0];
   if (featured) await selectRun(featured.name);
   else { drawMetrics(); showBench([]); }
-  let resume = null;
+  let resume = null, roundId = null;
   if (st.live) {
-    try { resume = sessionStorage.getItem("studio.job"); } catch { /* storage unavailable */ }
-    if (resume) { st.jobId = resume; poll(); }
+    try { resume = sessionStorage.getItem("studio.job"); roundId = sessionStorage.getItem("studio.round"); } catch { /* storage unavailable */ }
+    // after a reload: a running Challenge job keeps its Challenge card, and a finished but unscored round reopens
+    const id = resume || roundId;
+    const j = id ? await fetchJSON(`api/jobs/${id}`).catch(() => null) : null;
+    if (j?.target) restoreChallenge(j);
+    if (resume) { st.jobId = resume; st.metrics = []; st.lastSnapStep = -1; drawMetrics(); poll(); }   // charts of this job, not of the featured model
+    else if (j?.kind === "generate" && j.status === "done" && j.target) {
+      if (!st.mine.some((r) => r.name === j.run.name)) st.mine.unshift({ ...j.run, mine: true });
+      await loadRuns(); await selectRun(j.run.name);
+      showResult(j);
+      resume = j.id;
+    } else if (roundId) { try { sessionStorage.removeItem("studio.round"); } catch {} }
   }
   showScore();
   showNick();

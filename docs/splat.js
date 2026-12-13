@@ -8,10 +8,55 @@ const COV_SCALE = 1000.0; // covariances are stored as half floats; pre-scale to
 const TEX_W = 2048; // texels per row; 2 texels per Gaussian -> 1024 Gaussians per row
 
 // ------------------------------------------------------------------ PLY -> Gaussian arrays
+// Fetch, parse and texture packing run in a Web Worker (ply-worker.js) so opening a model never blocks a frame
+// (A7: up to 420 ms per model, 830 ms per exhibition on the main thread before). The main thread only uploads.
+let plyWorker = null, plySeq = 0;
+const plyPending = new Map();
+function worker() {
+  if (plyWorker === false) return null;
+  if (!plyWorker) {
+    try {
+      plyWorker = new Worker(new URL("./ply-worker.js", import.meta.url), { type: "module" });
+      plyWorker.onmessage = (e) => {
+        const p = plyPending.get(e.data.id);
+        if (!p) return;
+        plyPending.delete(e.data.id);
+        if (e.data.error) p.reject(new Error(e.data.error)); else p.resolve(e.data.g);
+      };
+      plyWorker.onerror = () => { plyWorker = false; for (const p of plyPending.values()) p.reject(new Error("ply worker failed")); plyPending.clear(); };
+    } catch { plyWorker = false; return null; }
+  }
+  return plyWorker;
+}
+function ask(msg) {
+  const w = worker();
+  if (!w) return null;
+  const id = ++plySeq;
+  return new Promise((resolve, reject) => { plyPending.set(id, { resolve, reject }); w.postMessage({ ...msg, id }); });
+}
+const absolute = (url) => new URL(url, location.href).href;
+
 export async function loadPly(url) {
-  const res = await fetch(url);
+  const viaWorker = ask({ type: "load", url: absolute(url) });
+  if (viaWorker) {
+    try { return await viaWorker; } catch (e) { if (!/ply worker failed/.test(e.message)) throw e; }
+  }
+  const res = await fetch(url);            // fallback: no module workers in this browser
   if (!res.ok) throw new Error(`fetch ${url}: ${res.status}`);
   return parsePly(await res.arrayBuffer());
+}
+
+// Exhibition scene built in the worker from cached PLYs: [{ url, yaw }] -> composed, packed splat set (+ .loaded indices)
+export async function composeUrls(items, budget) {
+  const viaWorker = ask({ type: "compose", items: items.map((it) => ({ url: absolute(it.url), yaw: it.yaw })), budget });
+  if (viaWorker) {
+    try { return await viaWorker; } catch (e) { if (!/ply worker failed/.test(e.message)) throw e; }
+  }
+  const gs = await Promise.all(items.map((it) => loadPly(it.url).catch(() => null)));
+  const ok = items.map((it, i) => ({ g: gs[i], yaw: it.yaw, i })).filter((x) => x.g);
+  const r = compose(ok, budget);
+  r.loaded = ok.map((x) => x.i);
+  return r;
 }
 
 export function parsePly(buf) {
@@ -174,7 +219,7 @@ function toHalf(v) {
   return sign | (e << 10) | ((m + 0x1000) >> 13);
 }
 
-function packTexture(g) {
+export function packTexture(g) {
   const rows = Math.ceil(g.count / (TEX_W / 2));
   const data = new Uint32Array(TEX_W * rows * 4);
   const fbits = new Float32Array(data.buffer);
@@ -194,7 +239,7 @@ function packTexture(g) {
     data[o + 6] = toHalf(g.cov[c + 4] * COV_SCALE) | (toHalf(g.cov[c + 5] * COV_SCALE) << 16);
     data[o + 7] = (g.col[4 * i] | (g.col[4 * i + 1] << 8) | (g.col[4 * i + 2] << 16) | (g.col[4 * i + 3] << 24)) >>> 0;
   }
-  return { data, rows };
+  return { data, rows, count: g.count };
 }
 
 // ------------------------------------------------------------------ shaders
@@ -495,7 +540,7 @@ export class SplatViewer {
   setGaussians(g) {
     this.lastG = g;
     const gl = this.gl;
-    const { data, rows } = packTexture(g);
+    const { data, rows } = g.packed && g.packed.count === g.count ? g.packed : packTexture(g);   // packed in the worker when possible
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);

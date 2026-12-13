@@ -1,8 +1,10 @@
 """Interactive Diffusion-Based 3D Generation Studio - GPU server.
 
-Serves the web studio (web/) and runs real DreamGaussian jobs. A scheduler dispatches each queued job to an idle
-NVIDIA GPU on this machine (little memory in use, low utilisation, not already running one of our jobs), so several
-jobs run in parallel; when every GPU is busy, jobs wait in a FIFO queue and the visitor sees their place in line.
+Serves the web studio (web/) and runs real DreamGaussian jobs. A scheduler watches the GPUs of every lab server in
+HOSTS (nvidia-smi over ssh; the repo and conda env are on the shared filesystem) and sends each queued job to the best
+GPU that can fit it: enough free memory for one job (GPU_NEED_MB), not already running one of our jobs, least busy and
+emptiest first. Jobs on other servers run over ssh. GPUs may be shared with other people's processes
+(GPU_MODE=exclusive restores the old rule: only GPUs with no process of anyone on them); when every GPU is busy, jobs wait in a FIFO queue and the visitor sees their place in line.
 
   POST /api/generate        enqueue text -> 3D (scripts/train_logged.py)           -> {id, position}
   GET  /api/jobs/{id}        status / queue position / GPU / live progress / log tail / finished run
@@ -24,7 +26,9 @@ keyed by a salted hash of the IP; one active job at a time; prompt filter; cappe
 outputs go to results/public/<id>/ (only shown to them, pruned to the newest KEEP_PUBLIC after PRUNE_MIN_AGE_S).
 
 Usage:  PUBLIC=1 python server.py --port 8549      (binds 127.0.0.1; scripts/serve_public.sh adds the tunnel)
-        GPUS=4,5,6,7 restricts the pool; MAX_PARALLEL=n caps simultaneous jobs (0 = every idle GPU)
+        GPUS=4,5,6,7 restricts the pool; MAX_PARALLEL=n caps simultaneous jobs (0 = every usable GPU)
+        GPU_MODE=share (default) | exclusive; GPU_NEED_MB=12000 free memory a GPU needs in share mode
+        HOSTS=corfu,hermes,homer,achilleas,dionysos (HOST_DOMAIN=.cs.rutgers.edu); GPUS entries may be "host:index"
 """
 import argparse
 import collections
@@ -33,6 +37,8 @@ import json
 import os
 import re
 import secrets
+import shlex
+import unicodedata
 import shutil
 import subprocess
 import sys
@@ -51,11 +57,20 @@ RESULTS = os.path.join(ROOT, "results")
 PUBLIC_DIR = os.path.join(RESULTS, "public")
 EVIDENCE = os.path.join(ROOT, "evidence")
 RUN = os.path.join(ROOT, "run")
+WEB = os.path.join(ROOT, os.environ.get("WEB_DIR", "web"))   # the web client (WEB_DIR=web_dev to test changes beside the live site)
 PUBLIC = os.environ.get("PUBLIC", "0") == "1"
 
-GPUS = [int(g) for g in os.environ["GPUS"].split(",")] if os.environ.get("GPUS") else None  # None = all GPUs
-MAX_PARALLEL = int(os.environ.get("MAX_PARALLEL", 0))  # simultaneous jobs (0 = one per process-free GPU, live)
-GPU_FREE_MB = int(os.environ.get("GPU_FREE_MB", 1000))    # a GPU counts as idle below this memory use ...
+GPUS = set(os.environ["GPUS"].split(",")) if os.environ.get("GPUS") else None  # "3" (any host) or "corfu:3"; None = all
+HOSTS = [h.strip() for h in os.environ.get("HOSTS", "corfu,hermes,homer,achilleas,dionysos").split(",") if h.strip()]
+HOST_DOMAIN = os.environ.get("HOST_DOMAIN", ".cs.rutgers.edu")
+LOCAL = os.uname().nodename.split(".")[0]
+CONDA_ENV_DIR = os.path.dirname(os.path.dirname(sys.executable))          # .../miniconda3/envs/dreamgaussian
+CONDA_SH = os.environ.get("CONDA_SH", os.path.join(os.path.dirname(os.path.dirname(CONDA_ENV_DIR)), "etc", "profile.d", "conda.sh"))
+POLL_S = float(os.environ.get("GPU_POLL_S", 5))                             # how often every server's GPUs are re-read
+MAX_PARALLEL = int(os.environ.get("MAX_PARALLEL", 0))  # simultaneous jobs (0 = one per usable GPU, live)
+GPU_MODE = os.environ.get("GPU_MODE", "share")            # share: any GPU with GPU_NEED_MB free; exclusive: empty GPUs only
+GPU_NEED_MB = int(os.environ.get("GPU_NEED_MB", 12000))   # share mode: free memory one job needs (MVDream peaks ~11 GB)
+GPU_FREE_MB = int(os.environ.get("GPU_FREE_MB", 1000))    # exclusive mode: a GPU counts as idle below this memory use ...
 GPU_FREE_UTIL = int(os.environ.get("GPU_FREE_UTIL", 10))  # ... and this utilisation (%)
 
 PROMPT_MAX = 120
@@ -147,41 +162,91 @@ def position(jid):
         return 0
 
 
-# ------------------------------------------------------------------ GPU pool
-_gpu_cache = {"t": 0.0, "rows": []}
+# ------------------------------------------------------------------ GPU pool (all servers)
+_gpu_cache = {"t": 0.0, "rows": [], "hosts": {}}
 _gpu_lock = threading.Lock()
+_poll_now = threading.Event()
+_polled = threading.Event()
+
+
+def ssh_cmd(host, remote):
+    """ssh argv for a command on another lab server (no banner, never prompts)."""
+    return ["ssh", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=30",
+            host + HOST_DOMAIN, remote]
+
+
+def _query_host(host):
+    """GPUs of one server from `nvidia-smi -q -x` (incl. every process on each GPU). Raises if the server is unreachable."""
+    import xml.etree.ElementTree as ET
+    num = lambda s: int(float(s.split()[0])) if s and s.split()[0].replace(".", "").isdigit() else 0
+    cmd = ["nvidia-smi", "-q", "-x"] if host == LOCAL else ssh_cmd(host, "nvidia-smi -q -x")
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
+    rows = []
+    for i, g in enumerate(ET.fromstring(out).findall("gpu")):  # XML order == nvidia-smi index order
+        if GPUS is not None and str(i) not in GPUS and f"{host}:{i}" not in GPUS:
+            continue
+        procs = g.findall("processes/process_info")
+        rows.append(dict(key=f"{host}:{i}", host=host, index=i, name=g.findtext("product_name", "GPU"),
+                         mem_used_mb=num(g.findtext("fb_memory_usage/used", "0")),
+                         mem_total_mb=num(g.findtext("fb_memory_usage/total", "0")),
+                         util=num(g.findtext("utilization/gpu_util", "0")),
+                         procs=len(procs), proc_types=sorted({p.findtext("type", "?") for p in procs})))
+    return rows
+
+
+def _gpu_poller():
+    """Re-read every server's GPUs every POLL_S seconds (in parallel); an unreachable server is shown as offline."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, len(HOSTS))) as ex:
+        while True:
+            futs = {h: ex.submit(_query_host, h) for h in HOSTS}
+            rows, hosts = [], {}
+            for h, f in futs.items():
+                try:
+                    r = f.result(timeout=30)
+                    rows += r
+                    hosts[h] = {"online": True}
+                except Exception as e:
+                    hosts[h] = {"online": False, "error": type(e).__name__}
+            with _gpu_lock:
+                _gpu_cache.update(t=time.time(), rows=rows, hosts=hosts)
+            _polled.set()
+            _poll_now.wait(timeout=POLL_S)
+            _poll_now.clear()
 
 
 def gpu_pool():
-    """nvidia-smi snapshot of the pool incl. every process on each GPU (compute + graphics), cached for 2 s."""
-    import xml.etree.ElementTree as ET
-    num = lambda s: int(float(s.split()[0])) if s and s.split()[0].replace(".", "").isdigit() else 0
+    """Latest snapshot of the GPUs of every server (one row per GPU, keyed "host:index")."""
+    _polled.wait(timeout=40)  # the first poll after start-up
     with _gpu_lock:
-        if time.time() - _gpu_cache["t"] > 2:
-            rows = []
-            try:
-                xml = subprocess.run(["nvidia-smi", "-q", "-x"], capture_output=True, text=True, timeout=15).stdout
-                for i, g in enumerate(ET.fromstring(xml).findall("gpu")):  # XML order == nvidia-smi index order
-                    if GPUS is not None and i not in GPUS:
-                        continue
-                    procs = g.findall("processes/process_info")
-                    rows.append(dict(index=i, name=g.findtext("product_name", "GPU"),
-                                     mem_used_mb=num(g.findtext("fb_memory_usage/used", "0")),
-                                     mem_total_mb=num(g.findtext("fb_memory_usage/total", "0")),
-                                     util=num(g.findtext("utilization/gpu_util", "0")),
-                                     procs=len(procs), proc_types=sorted({p.findtext("type", "?") for p in procs})))
-            except Exception:
-                pass
-            _gpu_cache.update(t=time.time(), rows=rows)
-        return _gpu_cache["rows"]
+        return list(_gpu_cache["rows"])
+
+
+def gpu_free_mb(g):
+    return g["mem_total_mb"] - g["mem_used_mb"]
+
+
+def gpu_usable(g):
+    """Can a new job start on this GPU now? (never one that already runs one of our jobs)"""
+    if GPU_MODE == "exclusive":
+        return g.get("procs", 0) == 0 and g["mem_used_mb"] < GPU_FREE_MB and g["util"] < GPU_FREE_UTIL
+    return gpu_free_mb(g) >= GPU_NEED_MB
+
+
+GPU_SPEED = [m.strip() for m in os.environ.get("GPU_SPEED", "H100,A100").split(",") if m.strip()]  # fastest first
+
+
+def gpu_rank(g):
+    """Best GPU first: least busy (utilisation in 10 % steps), then the faster model (an A100 optimises a model in
+    ~90 s, an RTX A6000 in ~128 s), then the most free memory."""
+    speed = next((i for i, m in enumerate(GPU_SPEED) if m in g["name"]), len(GPU_SPEED))
+    return (g["util"] // 10, speed, -gpu_free_mb(g))
 
 
 def idle_gpus():
-    """GPUs with no process of anyone on them (compute or graphics), nearly empty memory and no load."""
+    """Keys ("host:index") of the GPUs a new job may start on, best first."""
     ours = set(running.values())
-    return [g["index"] for g in gpu_pool()
-            if g["index"] not in ours and g.get("procs", 0) == 0
-            and g["mem_used_mb"] < GPU_FREE_MB and g["util"] < GPU_FREE_UTIL]
+    return [g["key"] for g in sorted(gpu_pool(), key=gpu_rank) if g["key"] not in ours and gpu_usable(g)]
 
 
 # ------------------------------------------------------------------ queue + scheduler
@@ -213,7 +278,7 @@ def enqueue(job, ip, admin):
 
 
 def scheduler():
-    """Dispatch queued jobs FIFO onto idle GPUs; while jobs wait for a GPU, re-check every 2 s."""
+    """Dispatch queued jobs FIFO onto usable GPUs (idle_gpus); while jobs wait for a GPU, re-check every 2 s."""
     while True:
         with cond:
             while not queue:
@@ -231,17 +296,56 @@ def scheduler():
                 cond.wait(timeout=2)  # woken early when a job finishes
 
 
+class RemoteProc:
+    """A job running on another server over ssh. Its pid is written to a file on the shared filesystem, so stopping
+    the job (cancel, watchdog, timeout) also stops the remote process, not only the local ssh client."""
+
+    def __init__(self, host, gpu_index, cmd, env, logf, pidfile):
+        self.host, self.pidfile = host, pidfile
+        exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+        script = (f"source {shlex.quote(CONDA_SH)} && conda activate {shlex.quote(CONDA_ENV_DIR)} && cd {shlex.quote(ROOT)}"
+                  f" && echo $$ > {shlex.quote(pidfile)} && exec env {exports} " + " ".join(shlex.quote(c) for c in cmd))
+        self.p = subprocess.Popen(ssh_cmd(host, "bash -c " + shlex.quote(script)), stdin=subprocess.DEVNULL,
+                                  stdout=logf, stderr=subprocess.STDOUT)
+
+    def poll(self):
+        return self.p.poll()
+
+    def wait(self, timeout=None):
+        return self.p.wait(timeout=timeout)
+
+    def _signal(self, sig):
+        try:
+            pid = int(open(self.pidfile).read().strip())
+        except (OSError, ValueError):
+            return
+        subprocess.run(ssh_cmd(self.host, f"kill -{sig} {pid}"), capture_output=True, timeout=30)
+
+    def terminate(self):
+        self._signal("TERM")
+
+    def kill(self):
+        self._signal("KILL")
+        self.p.kill()
+
+
 def run_job(job, gpu):
     rc = -1
+    host, index = gpu.split(":")
+    pidfile = os.path.join(RUN, "pids", job["id"] + ".pid")
     try:
         os.makedirs(job["out"], exist_ok=True)
+        os.makedirs(os.path.dirname(pidfile), exist_ok=True)
         # all weights are in the local HF cache: never block on the Hub (its online check stalled jobs for minutes)
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTHONUNBUFFERED="1",
-                   HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
+        job_env = dict(CUDA_VISIBLE_DEVICES=index, PYTHONUNBUFFERED="1",
+                       HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
         with open(job["log"], "w") as logf:
-            logf.write("$ CUDA_VISIBLE_DEVICES=%s %s\n" % (gpu, " ".join(job["cmd"])))
+            logf.write("$ [%s] CUDA_VISIBLE_DEVICES=%s %s\n" % (host, index, " ".join(job["cmd"])))
             logf.flush()
-            proc = subprocess.Popen(job["cmd"], cwd=ROOT, env=env, stdout=logf, stderr=subprocess.STDOUT)
+            if host == LOCAL:
+                proc = subprocess.Popen(job["cmd"], cwd=ROOT, env=dict(os.environ, **job_env), stdout=logf, stderr=subprocess.STDOUT)
+            else:
+                proc = RemoteProc(host, index, job["cmd"], job_env, logf, pidfile)
             job["proc"] = proc
             if job.get("cancel"):
                 proc.terminate()
@@ -252,7 +356,11 @@ def run_job(job, gpu):
                 rc = proc.wait()
                 logf.write(f"\n[server] killed after {JOB_TIMEOUT_S}s timeout\n")
     finally:
-        _gpu_cache["t"] = 0  # next dispatch sees a fresh GPU snapshot
+        _poll_now.set()  # next dispatch sees a fresh GPU snapshot
+        try:
+            os.remove(pidfile)
+        except OSError:
+            pass
         with cond:
             running.pop(job["id"], None)
             status = "cancelled" if job.get("cancel") else ("done" if rc == 0 else "failed")
@@ -389,10 +497,28 @@ CHALLENGE, TIERS = _CH["targets"], _CH["tiers"]
 TARGETS = {t["id"]: t for t in CHALLENGE}
 
 
+SPELLED = re.compile(r"\b[a-z](?:[\s.\-_*/|+]+[a-z]\b)+")   # runs of single letters: "F O X", "f.o.x", "a L I G H T"
+
+
+def fold_prompt(prompt):
+    """Lower case without accents or invisible characters."""
+    s = unicodedata.normalize("NFKD", prompt)
+    return "".join(c for c in s if not unicodedata.combining(c) and unicodedata.category(c) != "Cf").lower()
+
+
+def normalize_prompt(prompt):
+    """fold_prompt + spaced-out words joined again ("F O X", "f.o.x" -> "fox")."""
+    return SPELLED.sub(lambda m: re.sub(r"[^a-z]", "", m.group(0)), fold_prompt(prompt))
+
+
 def taboo_hits(prompt, target):
-    """Words of the secret target (or synonyms, incl. plurals) used in a Challenge prompt."""
-    low = prompt.lower()
-    return [w for w in target["taboo"] if re.search(r"\b" + re.escape(w.lower()) + r"(s|es)?\b", low)]
+    """Words of the secret target (or synonyms, incl. plurals) used in a Challenge prompt, also when spelled out.
+    A spelled-out run may swallow a neighbouring one-letter word ("a L I G H T H O U S E" -> "alighthouse"), so inside such
+    runs a forbidden word counts anywhere, not only as a whole word."""
+    low = normalize_prompt(prompt)
+    runs = [re.sub(r"[^a-z]", "", m.group(0)) for m in SPELLED.finditer(fold_prompt(prompt))]
+    return [w for w in target["taboo"] if re.search(r"\b" + re.escape(w.lower()) + r"(s|es)?\b", low)
+            or any(re.sub(r"[^a-z]", "", w.lower()) in r for r in runs)]
 
 
 class GenerateReq(BaseModel):
@@ -573,7 +699,7 @@ def queue_state():
     pool = gpu_pool()
     idle = idle_gpus()
     with cond:
-        cap = len(running) + len(idle)  # jobs the machine can run right now (our running jobs + process-free GPUs)
+        cap = len(running) + len(idle)  # jobs the machine can run right now (our running jobs + usable GPUs)
         if MAX_PARALLEL:
             cap = min(cap, MAX_PARALLEL)
         return {"running": len(running), "queued": len(queue), "gpus_total": len(pool), "gpus_idle": len(idle),
@@ -692,18 +818,21 @@ def score_round(r: RoundReq, request: Request):
             raise HTTPException(400, f"bad photo: {e}")
         _photo_busy.add(ip)
         try:
-            jd = photo_judge.judge(imgs, meta["prompt"], t["label"])
+            photos = photo_judge.judge(imgs, meta["prompt"], t["label"])
         finally:
             _photo_busy.discard(ip)
-        source = "photos"
+        # fair scoring (A7, playtest action item 2): photos can only help; the round keeps the better of preview and photos
+        better = lambda d: (bool(d.get("win")), float(d.get("target_p") or 0))
+        jd, source = (auto, "preview") if auto and better(auto) > better(photos) else (photos, "photos")
     else:
-        jd, source = auto, "auto"
+        photos, jd, source = None, auto, "auto"
     p = float(jd.get("target_p") or 0)
     win = bool(jd.get("win"))
     pts = round(100 * p * TIERS[t["tier"]]["mult"]) if win else 0
     rec = store.add_round(job_id=r.job_id, player=player_id(request), nick=clean_nick(r.nick), target=t["id"], tier=t["tier"],
                           prompt=meta["prompt"], source=source, auto_p=auto.get("target_p"), p=p, win=int(win), points=pts, run_rel=run["rel"])
-    return dict(rec, judge=jd, total=store.player_stats(player_id(request)) if player_id(request) else None)
+    return dict(rec, judge=jd, photos_judge=photos, auto_judge=auto,
+                total=store.player_stats(player_id(request)) if player_id(request) else None)
 
 
 @app.get("/api/leaderboard")
@@ -777,22 +906,38 @@ def runs():
 
 @app.get("/api/system")
 def system():
+    """Every lab server and its GPUs (free memory, load, whether a new job fits, studio jobs on it), best GPU first."""
     pool = gpu_pool()
     if not pool:
         return JSONResponse({"error": "nvidia-smi unavailable"}, status_code=500)
-    return {"host": os.uname().nodename, "name": pool[0]["name"], "gpus_total": len(pool), "gpus_idle": len(idle_gpus()),
-            "ours": len(running)}
+    with _gpu_lock:
+        hosts = dict(_gpu_cache["hosts"])
+    ours = collections.Counter(running.values())
+    best = idle_gpus()
+    servers = []
+    for h in HOSTS:
+        gs = [g for g in pool if g["host"] == h]
+        servers.append(dict(
+            host=h, online=hosts.get(h, {}).get("online", False),
+            name=gs[0]["name"].replace("NVIDIA ", "") if gs else "",
+            gpus=[dict(index=g["index"], free_mb=gpu_free_mb(g), total_mb=g["mem_total_mb"], util=g["util"],
+                       ours=ours.get(g["key"], 0), usable=g["key"] in best) for g in gs]))
+    names = collections.Counter(g["name"].replace("NVIDIA ", "") for g in pool)
+    return {"host": f"{len([s for s in servers if s['online']])} servers", "name": " + ".join(names),
+            "gpus_total": len(pool), "gpus_idle": len(best), "ours": len(running), "best": best[0] if best else None,
+            "need_mb": GPU_NEED_MB, "mode": GPU_MODE, "servers": servers}
 
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(ROOT, "web", "index.html"))
+    return FileResponse(os.path.join(WEB, "index.html"))
 
 
 os.makedirs(PUBLIC_DIR, exist_ok=True)
 app.mount("/data/results", StaticFiles(directory=RESULTS), name="results")
 app.mount("/data/evidence", StaticFiles(directory=EVIDENCE), name="evidence")
-app.mount("/", StaticFiles(directory=os.path.join(ROOT, "web")), name="web")
+app.mount("/", StaticFiles(directory=WEB), name="web")
+threading.Thread(target=_gpu_poller, daemon=True).start()
 threading.Thread(target=scheduler, daemon=True).start()
 threading.Thread(target=watchdog, daemon=True).start()
 

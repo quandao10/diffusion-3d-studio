@@ -1,0 +1,16 @@
+label,session,action,model,frames,max_frame_ms,frames_over_50ms,frames_over_100ms,median_ms
+after,1,open_model,a_delicious_hamburger_s0,142,116.7,3,1,16.8
+after,1,photo_shoot,a_delicious_hamburger_s0,163,66.7,1,0,16.7
+after,1,exhibition,4 models,175,133.3,1,1,16.7
+after,2,open_model,corgi,168,83.3,1,0,16.7
+after,2,photo_shoot,corgi,165,33.5,0,0,16.7
+after,2,exhibition,4 models,176,100,1,0,16.7
+after,3,open_model,pineapple,173,66.7,2,0,16.7
+after,3,photo_shoot,pineapple,169,83.3,1,0,16.7
+after,3,exhibition,4 models,170,100,2,0,16.7
+after,4,open_model,mushroom_house,169,50,0,0,16.7
+after,4,photo_shoot,mushroom_house,161,50.1,1,0,16.7
+after,4,exhibition,4 models,175,100,1,0,16.7
+after,5,open_model,treasure_chest,171,66.7,1,0,16.7
+after,5,photo_shoot,treasure_chest,83,2356.6,2,2,16.7
+after,5,exhibition,4 models,178,133.3,1,1,16.7

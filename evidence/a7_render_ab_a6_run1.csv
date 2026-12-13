@@ -1,0 +1,7 @@
+setting,gaussians,canvas,fps_raf,gpu_ms,sort_ms
+"single model, raw splats",220296,810x607,43.0,7.34,4.2
+"single model, studio lighting + stage",220296,810x607,43.0,7.27,4.3
+"single model x8 replicas, studio",1762368,810x607,15.0,53.7,30.9
+"exhibition 4 models, studio",1100201,810x607,33.0,14.64,18.9
+"exhibition 8 models, LOD 1.2M",1200000,810x607,35.0,12.0,20.3
+"exhibition 8 models, LOD 2.4M",2185823,810x607,27.0,20.91,36.8

@@ -14,7 +14,7 @@
     <div class="logo" aria-hidden="true"></div>
     <div>
       <h1>Interactive Diffusion-Based 3D Generation Studio</h1>
-      <p class="sub">CS 549 · Feature-complete build v1.0-rc (Assignment 6) · Minh Quan Dao (qd66) · Pillars: <b>Procedural Generation</b> + <b>Rendering</b></p>
+      <p class="sub">CS 549 · Final release v1.0 (Assignment 7) · Minh Quan Dao (qd66) · Pillars: <b>Procedural Generation</b> + <b>Rendering</b></p>
     </div>
   </div>
   <div class="status">
@@ -42,15 +42,16 @@
       <div class="ch-tools"><button id="ch-new" class="ghost small">↻ New target</button>
         <label class="small">difficulty <select id="ch-tierSel"><option value="any">any</option><option value="easy">easy ×1</option><option value="medium">medium ×1.5</option><option value="hard">hard ×2</option></select></label></div>
     </div>
-    <label class="field">Prompt
-      <textarea id="prompt" rows="2" spellcheck="false" maxlength="200" placeholder="e.g. a ceramic teapot shaped like a pumpkin">a small red mushroom house</textarea>
+    <label class="field"><span class="flabel">Prompt <span id="promptCount" class="count">0/120</span></span>
+      <textarea id="prompt" rows="2" spellcheck="false" maxlength="120" placeholder="e.g. a ceramic teapot shaped like a pumpkin">a small red mushroom house</textarea>
     </label>
-    <div class="row3">
+    <p id="tabooWarn" class="err" hidden></p>
+    <div class="row3 tech">
       <label class="field">Seed <input id="seed" type="number" value="0"></label>
       <label class="field">Steps (500 = best) <input id="iters" type="number" value="500" min="100" max="500" step="50" title="Measured: 300 is softer, 500 is sharpest, 800+ over-saturates (see evidence/)"></label>
       <label class="field">CFG scale <input id="cfg" type="number" placeholder="auto" min="1" max="200" step="0.5"></label>
     </div>
-    <label class="field">Guidance (score distillation)
+    <label class="field tech">Guidance (score distillation)
       <select id="guidance">
         <option value="mvdream">MVDream – best quality, multi-view (recommended, ~2 min)</option>
         <option value="sds">SDS – DreamGaussian baseline, fastest (~1 min)</option>
@@ -59,9 +60,9 @@
         <option value="csd">CSD – classifier score distillation (~1 min)</option>
       </select>
     </label>
-    <p id="tabooWarn" class="err" hidden></p>
     <button id="go" class="primary">Generate 3D on GPU</button>
     <p id="queuehint" class="qhint" hidden></p>
+    <div id="servers" class="servers" hidden></div>
     <p id="publicnote" class="note" hidden></p>
     <p id="offline" class="note" hidden>Static build: generation needs the local GPU server (<code>python server.py</code>). Pre-generated runs below are real outputs of that server.</p>
 
@@ -71,15 +72,15 @@
       <button id="stop" class="ghost stop" hidden>■ Stop &amp; release GPU</button>
       <p id="joberr" class="err" hidden></p>
       <dl class="kv">
-        <dt>ETA</dt><dd id="k-eta">–</dd>
-        <dt>step</dt><dd id="k-step">–</dd>
-        <dt>elapsed</dt><dd id="k-elapsed">–</dd>
-        <dt>SDS loss</dt><dd id="k-loss">–</dd>
-        <dt>timestep t</dt><dd id="k-t">–</dd>
-        <dt>train res</dt><dd id="k-res">–</dd>
-        <dt>#Gaussians</dt><dd id="k-n">–</dd>
-        <dt>peak VRAM</dt><dd id="k-vram">–</dd>
-        <dt>|∇xyz|</dt><dd id="k-gxyz">–</dd>
+        <dt>ready at</dt><dd id="k-eta">–</dd>
+        <dt>progress</dt><dd id="k-step">–</dd>
+        <dt>time so far</dt><dd id="k-elapsed">–</dd>
+        <dt class="tech">SDS loss</dt><dd class="tech" id="k-loss">–</dd>
+        <dt class="tech">timestep t</dt><dd class="tech" id="k-t">–</dd>
+        <dt class="tech">train res</dt><dd class="tech" id="k-res">–</dd>
+        <dt class="tech">#Gaussians</dt><dd class="tech" id="k-n">–</dd>
+        <dt class="tech">peak VRAM</dt><dd class="tech" id="k-vram">–</dd>
+        <dt class="tech">|∇xyz|</dt><dd class="tech" id="k-gxyz">–</dd>
       </dl>
     </div>
 
@@ -93,21 +94,28 @@
     <div class="canvaswrap">
       <canvas id="gl"></canvas>
       <div class="hud mono" id="hud">no model loaded</div>
-      <div class="hint">drag: orbit · wheel: zoom</div>
-      <!-- Beta: photo shoot (Rendering pillar inside the Challenge loop) -->
-      <div id="shoot" class="shoot" hidden>
-        <div class="shoot-head"><b>📸 Photo shoot</b> <span id="shootTarget" class="dim"></span></div>
-        <p class="small">Stage your model for the judge: orbit to the best angle, move the light, pick a backdrop. Take up to 3 photos, then send them. <b>The judge sees only your photos.</b></p>
-        <div class="shoot-row">
-          <button id="snapBtn" class="primary">📷 Take photo</button>
-          <div id="thumbs" class="thumbs"></div>
-        </div>
-        <div class="shoot-row">
-          <button id="submitShots" class="primary" disabled>Send photos to the judge</button>
-          <button id="skipShots" class="ghost">Keep auto-camera verdict</button>
-        </div>
-        <p id="shootMsg" class="small dim"></p>
+      <div class="hint">drag: turn · wheel / pinch: zoom</div>
+      <!-- A7: the exact square the judge sees (the photo is a centred square crop of the canvas) -->
+      <div id="cropFrame" class="cropframe" hidden><span>photo area</span></div>
+      <!-- A7: while a job trains the viewer shows the model forming, not the previous model -->
+      <div id="forming" class="forming" hidden>
+        <div class="fgrid"><div class="fv"></div><div class="fv"></div><div class="fv"></div><div class="fv"></div></div>
+        <p id="formingMsg"></p>
       </div>
+    </div>
+    <!-- photo shoot (Rendering pillar inside the Challenge loop): a bar under the canvas, so it never hides the model -->
+    <div id="shoot" class="shoot" hidden>
+      <div class="shoot-head"><b>📸 Photo shoot</b> <span id="shootTarget" class="dim"></span></div>
+      <p class="small">Turn the model to its best side, move the light and pick a backdrop below. The square in the view is exactly what the judge sees. Take up to 3 photos: each one shows the judge's guess right away.</p>
+      <div class="shoot-row">
+        <button id="snapBtn" class="primary">📷 Take photo</button>
+        <div id="thumbs" class="thumbs"></div>
+      </div>
+      <div class="shoot-row">
+        <button id="submitShots" class="primary" disabled>Send photos to the judge</button>
+        <button id="skipShots" class="ghost">Use the preview only</button>
+      </div>
+      <p id="shootMsg" class="small dim"></p>
     </div>
     <div class="controls lightrow" id="lightrow">
       <label title="Lighting from per-Gaussian normals, ground plane and soft shadow"><input type="checkbox" id="studioLook" checked> studio lighting</label>
@@ -127,7 +135,7 @@
     </div>
     <div class="strip">
       <figure><figcaption>CUDA rasterizer snapshots during SDS optimisation (front · side · back · side)</figcaption>
-        <img id="snap" alt="training snapshot strip" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+        <img id="snap" alt="training snapshot strip" hidden>
       </figure>
       <div class="scrub" id="scrubwrap" hidden>
         <input type="range" id="scrub" min="0" max="0" value="0"><span id="scrubv" class="mono dim"></span>
@@ -214,7 +222,7 @@
     </div>
     <p id="menuStatus" class="mono small menu-status"></p>
     <p id="menuOffline" class="note" hidden>This is the static build: Create and Challenge need the live GPU server. The gallery and viewer work here.</p>
-    <p class="dim small">CS 549 · Minh Quan Dao (qd66) · v1.0-rc · Esc = menu · ? = help</p>
+    <p class="dim small">CS 549 · Minh Quan Dao (qd66) · v1.0 · Esc = menu · ? = help</p>
   </div>
 </div>
 
@@ -232,7 +240,7 @@
     </div>
     <div class="r-actions">
       <button id="r-shoot" class="primary" hidden>📸 Start the photo shoot</button>
-      <button id="r-keep" class="ghost" hidden>Keep auto verdict</button>
+      <button id="r-keep" class="ghost" hidden>Use the preview only</button>
       <button id="r-explore" class="primary">Explore in 3D</button>
       <button id="r-again" class="ghost">Play again</button>
       <button id="r-retry" class="ghost">Retry this target</button>

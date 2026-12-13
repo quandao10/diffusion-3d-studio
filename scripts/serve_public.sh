@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Host the live studio for the public:
-#   1) server.py with PUBLIC=1 limits, bound to 127.0.0.1 (jobs go to any idle GPU; queue when none is free)
+#   1) server.py with PUBLIC=1 limits, bound to 127.0.0.1 (jobs go to any GPU with enough free memory; queue when none has room)
 #   2) a Cloudflare quick tunnel (outbound only, no root/firewall changes) -> https://<random>.trycloudflare.com
 # The URL changes whenever the tunnel restarts; it is written to run/public_url.txt. Stop with scripts/stop_public.sh.
-# Optional env: GPUS=4,5,6,7 (restrict the pool)  MAX_PARALLEL=n  PER_IP_TOTAL=1  DEFAULT_GUIDANCE=mvdream  PORT=8549
+# Optional env: GPU_MODE=share|exclusive  GPU_NEED_MB=12000  GPUS=4,5,6,7 (restrict the pool)  MAX_PARALLEL=n  PER_IP_TOTAL=1  DEFAULT_GUIDANCE=mvdream  PORT=8549
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN="$ROOT/run"; mkdir -p "$RUN"

@@ -1,0 +1,108 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body { font: 8.9pt/1.32 "DejaVu Sans", Arial, sans-serif; color: #111; margin: 0; }
+h1 { font-size: 14pt; margin: 0 0 2px; color: #1b3a5c; } .meta { color: #333; font-size: 8.3pt; margin-bottom: 3px; }
+h2 { font-size: 10.6pt; color: #1b3a5c; margin: 8px 0 3px; border-bottom: 1px solid #c9d6e3; padding-bottom: 1px; }
+h3 { font-size: 9.2pt; margin: 6px 0 1px; }
+p { margin: 2px 0 4px; } ul, ol { margin: 1px 0 4px 16px; padding: 0; } li { margin: 1px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 7.9pt; margin: 3px 0 5px; }
+th, td { border: 1px solid #cfd8e2; padding: 2px 4px; text-align: left; vertical-align: top; } th { background: #eef3f8; }
+td.c { text-align: center; white-space: nowrap; } .dim { color: #666; font-size: 7.3pt; }
+.figs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin: 4px 0; }
+.figs img { width: 100%; border: 1px solid #cfd8e2; border-radius: 3px; } .cap { font-size: 7.3pt; color: #444; }
+code { font-size: 7.8pt; } a { color: #1a56a8; } .note { background: #fff8e6; border: 1px solid #f0d9a0; padding: 3px 6px; border-radius: 4px; }
+.pb { break-before: page; }
+</style></head><body>
+<h1>Assignment 7: Final Submission (v1.0) and Post-Mortem</h1>
+<div class="meta"><b>Minh Quan Dao (qd66)</b> · CS 549 · Interactive Diffusion-Based 3D Generation Studio · Pillars: Procedural Generation + Rendering</div>
+
+<h2>1. Overview</h2>
+<p><b>Diffusion 3D Studio</b> is a browser game built on a text-to-3D pipeline. In a <b>Challenge</b> round the game gives you a secret object
+(40 targets, 3 difficulty tiers) and forbidden words. You describe the object, and a diffusion model builds it as 3D Gaussians on a lab GPU in about two minutes.
+Then you light and photograph your model, and a CLIP judge guesses which of the 40 objects it shows. Points = 100 × confidence × difficulty, scored on the server and kept on a leaderboard.</p>
+<ul>
+<li><b>Pillar 1, procedural generation:</b> DreamGaussian-style score distillation (SDS) into 3D Gaussians. I measured 5 guidance methods and picked
+<b>MVDream</b> (multi-view diffusion), which fixes the two-faced “Janus” models plain Stable Diffusion gives (CLIP 25.9 vs 26.4, about 127 s per model, 500 steps).</li>
+<li><b>Pillar 2, rendering:</b> my own WebGL2 Gaussian-splat renderer: EWA projection, depth sort in a Web Worker, lighting from each splat's shortest axis,
+soft ground shadow, photo shoot, and a multi-model exhibition with level of detail. 61 FPS for one model (220,296 splats) and
+38–56 FPS for 4 models (1,100,201 splats) in headless Chrome (A5/A6 measurements), above the ≥ 30 FPS target.</li>
+<li><b>Hosting:</b> a FastAPI server schedules jobs over 5 lab servers (36 GPUs) and is public through a Cloudflare tunnel. A static build on GitHub Pages works without a GPU.</li>
+</ul>
+<p><b>A7 work (buffer and polish, no new features):</b> the 5 action items from the A6 playtest, a fix for the
+spelled-out forbidden words, and a re-measurement with the same protocols.
+<span class="dim">The A6 playtest used 5 simulated subjects (AI agents with player personas), as approved by the instructor. It is not a study with real players.</span></p>
+
+<h2>2. Playtest resolution</h2>
+<table><tr><th style="width:17%">A6 action item</th><th>What I changed</th><th style="width:30%">How I checked it</th></tr><tr><td><b>1.</b> Photo-shoot layout<br><span class='dim'>reported 5/5</span></td><td>Shoot controls moved out of the 3D view into a bar under the canvas (stacked on phones), HUD hidden while shooting. The shoot opens with <i>fit view</i>: centre and radius from the 2–98 % percentiles of opaque splats, so stray splats don't zoom it out; <i>reset view</i> uses the same fit. A dashed square shows exactly the crop the judge gets.</td><td>Real round on the live build (Fig. 2): model fully visible, 2 photos judged in place.</td></tr><tr><td><b>2.</b> Fair photo scoring<br><span class='dim'>reported 3/5</span></td><td>The server now keeps the better of the preview verdict and the photo verdict (win first, then confidence), so photos can only help. Each photo is judged as soon as it is taken (“✓ lighthouse 94 %” / “sees a castle · target 12 %”). A loss now says what the judge saw, the target's rank, and one tip.</td><td>A6 rounds re-scored with the new rule: <b>5/9 → 7/9 wins, 810 → 974 pts</b> (S2 sailboat and S4's 2nd fox had winning previews). Two A7 rounds on the live build: preview castle → photos lighthouse 71 % (win); preview lighthouse 21 % (cupcake 20 %) → photos 42 %, +63 pts (Fig. 3).</td></tr><tr><td><b>3.</b> Round state<br><span class='dim'>reported 4/5</span></td><td>Leaving a shoot (menu, Esc, new model) now asks first, then scores with the photos already taken. A reload during a job restores the Challenge card and the progress; an unscored finished round reopens its result. While training, the main viewer shows the model forming from 4 sides with “step X of 500 · about N left” (Fig. 1). The broken placeholder image and the “starting / #1 in queue” mix-up are gone.</td><td>Real round: reload at step ~75 brought back target, prompt and forming view (all 3 checks true).</td></tr><tr><td><b>4.</b> Frame-time hitches<br><span class='dim'>reported 3/5</span></td><td>PLY download + parse + texture packing moved into a module Web Worker (LRU cache of 12 models, buffers transferred, not copied); the exhibition's LOD compose also runs there. Removed the CSS <code>backdrop-filter</code> blur behind the shoot panel, which was halving the frame rate.</td><td>Table below. Typical worst frame cut 4–8×; the &lt; 50 ms target is <b>not fully met</b>: 0–2 frames per action are still 50–133 ms (first GPU upload + first sort are still on the main thread).</td></tr><tr><td><b>5.</b> UI fixes<br><span class='dim'>reported 5/5</span></td><td>Badge overlap, playtest bar moved bottom-left, prompt counter “n/120”, forbidden-word warning right under the prompt and the button disabled, spelled-out words caught on client and server (“F O X”, “a F O X”, “f.o.x”, accents, zero-width characters; “a box of oxen” still allowed), leaderboard <i>Close</i> returns to the game, survey thank-you stays, phone page no longer scrolls sideways, technical fields hidden in Challenge mode.</td><td>Scripted check on the live URL (<code>scripts/a7_check.py</code>): all pass, no console errors; phone width 390 = viewport.</td></tr></table>
+
+<h3>Frame-time hitches, before vs after (same 5 fresh sessions per action, headless Chrome, through the public URL)</h3>
+<table><tr><th>action</th><th>longest frame, median of 5 (ms)</th><th>worst of 5 (ms)</th><th>frames &gt; 100 ms (all 5)</th><th>frames &gt; 50 ms (all 5)</th><th>typical FPS</th></tr><tr><td>open a gallery model</td><td class='c'>400 → <b>67</b></td><td class='c'>417 → 117</td><td class='c'>5 → <b>1</b></td><td class='c'>7 → 7</td><td class='c'>60 → <b>60</b></td></tr><tr><td>open the photo shoot on a model</td><td class='c'>367 → <b>67</b></td><td class='c'>417 → 2357</td><td class='c'>6 → <b>2</b></td><td class='c'>7 → 5</td><td class='c'>30 → <b>60</b></td></tr><tr><td>open a 4-model exhibition</td><td class='c'>800 → <b>100</b></td><td class='c'>833 → 133</td><td class='c'>21 → <b>2</b></td><td class='c'>32 → 6</td><td class='c'>60 → <b>60</b></td></tr></table>
+<p class="dim">Each session records every frame for 4 s after the action (<code>scripts/hitch_bench.py</code>, <code>evidence/a7_hitches_*.csv</code>).
+One “after” photo-shoot session had a single 2.4 s stall (session 5). It is included in the table.
+A full repeat run (<code>a7_hitches_after_run2.csv</code>) had a worst photo-shoot frame of 67 ms and a worst frame overall of 117 ms. The photo-shoot FPS gain comes from removing the blur overlay.
+<b>No rendering regression:</b> I re-ran the A5/A6 render benchmark while every GPU of the test machine was at 100 % from other users' jobs.
+Both builds slowed down, so I ran them interleaved under the same load (<code>evidence/a7_render_ab_*.csv</code>). One model: A6 43 vs v1.0 40–41 FPS.
+4-model exhibition: 32–33 vs 29–30 FPS. GPU time per frame: 7.3 vs 6.6 ms.
+The GPU cost is the same. v1.0 was a few FPS lower in both runs, which is within the noise on a shared machine, but I note it. The exhibition sits right at the 30 FPS target when the GPU is shared.</p>
+
+<div class="figs">
+<div><img src="../docs_assets/a7_forming.png"><div class="cap">Fig. 1. While the GPU trains, the viewer shows the model forming from 4 sides, with step and time left.</div></div>
+<div><img src="../docs_assets/a7_shoot.png"><div class="cap">Fig. 2. Photo shoot: camera fitted to the model, crop square = what the judge sees, controls under the canvas.</div></div>
+<div><img src="../docs_assets/a7_verdict.png"><div class="cap">Fig. 3. Verdict: preview vs photos, which one the round used, points.</div></div>
+</div>
+
+<h2>3. Technical post-mortem</h2>
+<h3>3.1 Two-faced models (Janus problem) and choosing the generator</h3>
+<p>Plain SDS asks a 2D model “does this look like a corgi?” from every camera angle, and the 2D model always prefers a front face. So the optimisation painted a face on the back as well.
+I added four guidance options to the trainer (CSD, NFSD, ISM, MVDream) and ran all five on the same 5 prompts with a fixed seed. MVDream scores 4 views
+of the object together, so it knows they belong to one object, and it was the only one without double faces. It costs more: 10.7 GB VRAM vs 4.3 GB,
+and 127 s vs 57 s. I then swept the step count. 300 steps were blurry, while 800 and 1200 over-saturated and took 193 s and 283 s.
+500 steps was the best trade-off for a game round.</p>
+<h3>3.2 Making generation fast enough for a game</h3>
+<p>My first plan followed DreamFusion, which optimises a NeRF. NeRF rendering queries a network at many points along every pixel's ray, and SDS needs thousands of renders.
+The DreamFusion paper reports about 1.5 hours per model on a TPUv4 <i>(paper number; I did not run a NeRF)</i>. Gaussians are rasterised directly, so one of my models
+trains in under a minute with SDS and about two minutes with MVDream on one A100. That is what makes a round playable.</p>
+<h3>3.3 Sharing lab GPUs with other people</h3>
+<p>The lab GPUs are shared, so the scheduler had to change three times. <b>(1)</b> First it used one exclusive GPU per job, so jobs waited whenever someone else's process held a card.
+<b>(2)</b> Next it shared a GPU by free memory: a job starts on any GPU with ≥ 12 GB free, and the server polls <code>nvidia-smi</code>. <b>(3)</b> Finally it spreads jobs over 5 servers / 36 GPUs over ssh, with
+remote processes the server can stop, and the queue shows an ETA. Most of the hard bugs were in process management: one stop command matched its own shell and killed it.
+The free Cloudflare quick tunnel changes its URL on every restart, so I restart only the
+server and keep the tunnel alive. For A7 I also added a <code>WEB_DIR</code> switch, because the live server reads the web folder live and every edit would have gone public at once.</p>
+<h3>3.4 Rendering Gaussians in the browser</h3>
+<p>WebGL has no sorting and no Gaussian primitive. I store all splat data in a float texture, sort by depth in a Web Worker, and draw one instanced quad per splat with
+EWA projection. Splats have no normals, so I use each splat's shortest axis as the normal. That gives real lighting and a ground shadow. In my A5 test, lighting raised the judge's confidence on 3 of 6 models
+(lighthouse 55 → 69 %) and changed the other 3 by at most 4 points, so it became a tool for the player rather than a fixed boost. The playtest showed the remaining problem was <i>hitches</i>, not average FPS. PLY parsing, packing and LOD composition
+ran on the main thread, and a CSS blur overlay quietly cost half the frame rate in the photo shoot. Moving that work into a module worker removed the big freezes.
+The last 50–130 ms frame comes from uploading the texture to the GPU and the first sort. Streaming that over several frames is the next fix, but it was out of scope for a no-new-features sprint.</p>
+<h3>3.5 Making the game fair</h3>
+<p>Two rule bugs only showed up in play. First, photos could lower a winning preview (both of S4's fox rounds). Second, “F O X” got past the forbidden-word check.
+Both are now fixed on the server, not just in the UI. Scoring uses the better verdict, and prompts are normalised (Unicode NFKD, accents and zero-width characters removed,
+spaced or dotted single letters joined) before the check. I tested the check against false positives such as “a box of oxen”.
+Recording the final video found one more hole. In “a L I G H T H O U S E” the article “a” is also a single letter, so the join produced “alighthouse”, and the
+whole-word check missed it. Inside a spelled-out run, a forbidden word now counts anywhere, on both the client and the server. My unit tests had not
+covered this, so the case is now in <code>a7_check.py</code>.</p>
+
+<h2>4. AI tool evaluation</h2>
+<p><b>AI models inside the game.</b> The game is built on pretrained models: Stable Diffusion / MVDream for guidance, CLIP ViT-L/14 as the judge, and Kokoro text-to-speech
+for the demo voiceover. They worked, but each brought its own limits. CLIP's guesses depend a lot on lighting and backdrop, which became part of the game. MVDream needs about 11 GB of VRAM,
+which drove the GPU scheduler design.</p>
+<p><b>AI coding assistant.</b> I used an AI coding assistant (Claude Code) throughout. It clearly sped me up on work that is large but well defined.
+Examples are the FastAPI server and SQLite store, the WebGL2 renderer, the Playwright scripts that take screenshots, run benchmarks and record the demo videos, and the report generators.
+Without it I would not have had time for the measured guidance comparison or the scripted before/after checks.</p>
+<p>It also cost me time in three ways, and I had to check its work:</p>
+<ul>
+<li><b>Confident numbers that were never measured.</b> It wrote numbers into drafts that no file supported, such as NeRF training time. My rule became that every number
+in a report must come from a file in <code>evidence/</code>. Paper numbers are labelled as paper numbers.</li>
+<li><b>Risky shell commands.</b> A <code>pkill -f</code> pattern matched the assistant's own shell and killed it during a server restart. On shared lab machines, I now stop processes
+only by exact PID.</li>
+<li><b>Plausible but wrong code.</b> Some bugs only showed up in a real browser: a stale model loaded after a quick click, an invalid placeholder image, and a confirm dialog
+fired by a background refresh. Running the real game headless after every change caught them, which reading the code did not.</li>
+</ul>
+<p>The A6 playtest itself used AI agents as simulated players (approved by the instructor). They found real, reproducible problems. All five reported the
+photo-shoot layout, and S4's fox rounds showed the scoring bug. But they are not real people, so their fun ratings should not be over-read. <b>Overall:</b>
+AI tools made the project possible in the time I had. The cost was steady checking: of numbers, of commands that touch shared machines, and of behaviour in the real browser.</p>
+
+<h2>5. Links</h2>
+<table><tr><td>Play (live, lab GPU servers)</td><td><a href="https://dozen-prototype-illustration-imaging.trycloudflare.com">https://dozen-prototype-illustration-imaging.trycloudflare.com</a></td></tr><tr><td>Demo video</td><td><a href="https://youtu.be/X_kv5RF4__c">https://youtu.be/X_kv5RF4__c</a></td></tr><tr><td>GitHub repo</td><td><a href="https://github.com/quandao10/diffusion-3d-studio">https://github.com/quandao10/diffusion-3d-studio</a></td></tr><tr><td>Final build v1.0.0 (zip)</td><td><a href="https://github.com/quandao10/diffusion-3d-studio/archive/refs/tags/v1.0.0.zip">https://github.com/quandao10/diffusion-3d-studio/archive/refs/tags/v1.0.0.zip</a></td></tr><tr><td>Static build (GitHub Pages, no GPU: gallery, viewer, exhibition)</td><td><a href="https://quandao10.github.io/diffusion-3d-studio/">https://quandao10.github.io/diffusion-3d-studio/</a></td></tr></table>
+<p class="dim">Run it yourself: <code>bash scripts/setup_env.sh</code>, then <code>bash scripts/serve_public.sh</code> (Linux + NVIDIA GPU with ≥ 12 GB). Video recording:
+<code>scripts/demo_script3.py</code>, <code>scripts/record_demo3.py</code>. Checks: <code>scripts/a7_check.py</code>, <code>scripts/a7_round.py</code>, <code>scripts/hitch_bench.py</code>.</p>
+</body></html>

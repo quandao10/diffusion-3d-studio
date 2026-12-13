@@ -163,7 +163,8 @@ button.ghost:hover:not(:disabled) { border-color: var(--accent); }
 .jrow .jb i { display: block; height: 100%; background: var(--series-1); border-radius: 5px; }
 .jrow.hit { color: #7be0b5; font-weight: 600; } .jrow.hit .jb i { background: var(--good); }
 .challenge { background: #1b1f2a; border: 1px solid #34405a; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
-.ch-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.ch-head { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 6px; }
+.ch-head #ch-round { margin-left: auto; }
 .badge.ch { background: #3a2a5e; color: #e2d4ff; }
 .ch-target { font-size: 16px; margin: 4px 0; } .ch-target b { color: #ffd38a; }
 .ch-taboo { font-size: 12.5px; color: var(--text-secondary); }
@@ -173,34 +174,76 @@ button.ghost:hover:not(:disabled) { border-color: var(--accent); }
 .lightrow { margin-top: 6px; }
 .lightrow input[type="range"] { width: 92px; vertical-align: middle; }
 .hint { background: rgba(14, 16, 19, 0.6); color: #cfd6df; }
-.shoot { position: absolute; left: 10px; right: 10px; bottom: 10px; background: rgba(14, 16, 19, 0.88); color: #e8e8e8; border: 1px solid var(--accent);
-  border-radius: 10px; padding: 10px 12px; backdrop-filter: blur(4px); }
+.shoot { margin-top: 10px; background: var(--surface-2); color: #e8e8e8; border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; }
 .shoot[hidden] { display: none; }
 .shoot p { margin: 4px 0 8px; }
 .shoot-head { font-size: 14px; }
 .shoot-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .shoot-row .primary { width: auto; padding: 8px 14px; }
 .thumbs { display: flex; gap: 6px; }
-.thumbs img { width: 54px; height: 54px; object-fit: cover; border-radius: 6px; border: 1px solid #3a4250; cursor: pointer; }
+.thumb { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 104px; }
+.thumbs img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid #3a4250; cursor: pointer; }
 .thumbs img:hover { border-color: #ffb4a8; }
-.thumbs .slot { width: 54px; height: 54px; border-radius: 6px; border: 1px dashed #3a4250; }
+.thumbs .slot { width: 96px; height: 96px; border-radius: 6px; border: 1px dashed #3a4250; }
+.pv { font-size: 11px; line-height: 1.25; text-align: center; } .pv.good { color: #7be0b5; } .pv.bad { color: #ffb4a8; }
 .r-photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .r-photos img { width: 100%; border-radius: 8px; }
 .r-photos[hidden] { display: none; }
 .delta { font-weight: 600; } .delta.up { color: #7be0b5; } .delta.down { color: #ffb4a8; }
-@media (max-width: 720px) { .shoot { left: 6px; right: 6px; bottom: 6px; padding: 6px 8px; } .shoot p { display: none; } .thumbs img, .thumbs .slot { width: 40px; height: 40px; } }
+@media (max-width: 720px) { .shoot { padding: 8px; } .thumb { width: 78px; } .thumbs img, .thumbs .slot { width: 72px; height: 72px; } }
 
 /* ---------- v1.0-rc: tiers, onboarding, leaderboard, playtest */
-.tier { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; margin-left: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
+.tier { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
 .tier.easy { background: #1d3b2c; color: #7be0b5; } .tier.medium { background: #3a331a; color: #f3d37a; } .tier.hard { background: #43201d; color: #ffb4a8; }
 .ch-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .onboard .steps { text-align: left; margin: 10px 0 12px; padding-left: 0; list-style: none; }
 .onboard .steps li { margin: 7px 0; line-height: 1.45; }
 .board td, .board th { text-align: left; } .board tr.me td { background: #1c2633; font-weight: 600; }
-.ptbar { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 60; background: #2b2140; color: #eee; border: 1px solid #7a5cc7;
-  border-radius: 20px; padding: 6px 12px; font-size: 12px; display: flex; gap: 10px; align-items: center; }
+.ptbar { position: fixed; left: 10px; bottom: 10px; max-width: calc(100% - 20px); z-index: 60; background: #2b2140; color: #eee; border: 1px solid #7a5cc7;
+  border-radius: 14px; padding: 6px 12px; font-size: 12px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+body.pt { padding-bottom: 64px; }   /* the playtest bar never covers buttons (A7) */
 .ptbar[hidden] { display: none; }
 .survey { text-align: left; max-width: 620px; } .survey textarea, .survey input { width: 100%; box-sizing: border-box; }
 .pulse { animation: pulse 1.4s ease-in-out 3; } @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(57, 135, 229, 0.45); } }
 .hidebtn { font-size: 11px; padding: 1px 6px; margin-left: 6px; }
 .onboard input, .survey input, .survey textarea { background: #0e1013; color: inherit; border: 1px solid #3a4250; border-radius: 6px; padding: 7px 9px; font: inherit; }
+
+/* lab GPU servers panel */
+.servers { font-size: 12px; margin: 8px 0 0; padding: 6px 8px; border-radius: 6px; background: #161b24; }
+.srvhead { color: #9aa4b2; margin-bottom: 4px; }
+.srvhead b { color: #dde3ea; }
+.srv { display: flex; align-items: center; gap: 3px; margin: 2px 0; }
+.srvname { width: 76px; font-family: ui-monospace, monospace; color: #dde3ea; }
+.srvinfo { margin-left: 6px; color: #9aa4b2; }
+.srvlegend { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: #9aa4b2; }
+.srvlegend .cell { margin-left: 6px; }
+.cell { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: #3a4150; }
+.cell.ok { background: #2fbf71; }
+.cell.ours { background: #4c9aff; }
+
+/* ---------- v1.0 (A7 polish from the playtest) */
+.flabel { display: flex; justify-content: space-between; align-items: baseline; }
+.count { font-family: var(--mono); font-size: 11px; color: var(--text-muted); }
+.count.near { color: #f5dca6; } .count.full { color: #ffb4a8; font-weight: 600; }
+body.ch-mode .tech { display: none; }       /* Challenge mode: plain language, no tuning knobs or training internals */
+.cropframe { position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); height: 100%; aspect-ratio: 1 / 1;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.38); outline: 2px dashed rgba(255, 255, 255, 0.7); outline-offset: -2px; pointer-events: none; }
+.cropframe[hidden] { display: none; }
+.cropframe span { position: absolute; left: 8px; bottom: 6px; font-size: 11px; color: #fff; background: rgba(0, 0, 0, 0.5); padding: 1px 6px; border-radius: 4px; }
+.forming { position: absolute; inset: 0; background: rgba(14, 16, 19, 0.94); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; }
+.forming[hidden] { display: none; }
+.fgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; height: min(76%, 520px); aspect-ratio: 1 / 1; }
+.fv { border-radius: 6px; background-color: #fff; background-size: 400% 100%; background-repeat: no-repeat; }
+.fv:nth-child(1) { background-position: 0% 0; } .fv:nth-child(2) { background-position: 33.333% 0; }
+.fv:nth-child(3) { background-position: 66.667% 0; } .fv:nth-child(4) { background-position: 100% 0; }
+.forming.waiting .fv { background-color: #232832; animation: wait 1.6s ease-in-out infinite; }
+@keyframes wait { 50% { background-color: #2e3542; } }
+.forming p { margin: 0; color: #e8e8e8; font-size: 14px; text-align: center; }
+.forming.stopped .fv { filter: grayscale(1) brightness(0.6); }
+.why { margin-top: 8px; background: #2a2030; border: 1px solid #4a3a5e; border-radius: 8px; padding: 8px 10px; color: var(--text-secondary); }
+.saved { color: #7be0b5; font-weight: 600; font-size: 14px; }
+.srv { flex-wrap: wrap; }
+.two > div { min-width: 0; overflow-x: auto; }   /* wide tables scroll inside their card on phones */
+.run > div { min-width: 0; } .run span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip img[hidden] { display: none; }
+body.shooting .hud { display: none; }   /* nothing covers the photo area during the shoot */
